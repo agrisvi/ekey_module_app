@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.8
+
+- **Changed: the integration is now called "ekey module"** (it was "ekey module App"), because
+  Home Assistant now calls add-ons "Apps" and the old name read like one. Only the display name
+  changes (Devices & services, HACS, the pages); nothing is lost or re-created. Entries you
+  already set up may keep showing the old name until you rename them.
+- **New panel layout.** Two tabs, **Users** and **Maintenance**, replace the "Scanner or
+  storage" dropdown, and every scanner has its own subpage. Each view has its own URL, so the
+  browser's Back button and bookmarks work. Dialogs and actions are unchanged.
+- **Fixed: an open panel missed fingerprint changes made outside it** (the
+  `delete_fingerprint` and `enroll_fingerprint` services, an enrollment on the add-on's own
+  page) until you pressed Refresh. It now updates at once, and so do the scanner sensors.
+- **Fixed: "User management is not available for this scanner" stayed on the panel until Home
+  Assistant restarted** when the scanner was off while Home Assistant started. The integration
+  now asks the scanner again on every refresh, so **Check again** works.
+- **Fixed: with two scanners, each one handled the other's enrollments.** Enrollment events
+  now say which scanner sent them.
+- **Fixed: an enrollment on the add-on's own page could end with "Fingerprint Enrollment
+  Failed"** although the finger was saved. The integration now confirms only the enrollments
+  it started itself.
+- **Ready for Home Assistant 2027.10:** the services no longer use `DeviceEntry.config_entries`,
+  which Home Assistant removes in that release.
+
 ## 1.3.5
 
 - **Fixed: the panel said "The ekey module Daemon add-on is not running" while it was.**

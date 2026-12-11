@@ -307,24 +307,36 @@ function storagePanel(state) {
   return p;
 }
 
-console.log("the storage dropdown entry:");
+console.log("the top bar:");
 {
   const p = storagePanel({});
-  const head = p._renderHead();
-  check("the picker appears with a single scanner too",
-    panel({ _scanners: [{ entry_id: "e1", title: "One", loaded: true }], _entryId: "e1" })
-      ._renderHead().includes('id="scanner"'));
-  check("the storage option is present exactly once",
-    head.split('value="__storage__"').length === 2);
-  check("scanners and storage are in separate groups",
-    head.includes('<optgroup label="Scanners">') && head.includes('<optgroup label="Home Assistant">'));
-  check("storage is the selected option in storage mode",
-    /value="__storage__" selected/.test(head));
-  check("no scanner is selected in storage mode", !/value="e1" selected/.test(head));
+  const bar = p._renderToolbar();
+  check("the database side has the Users and Maintenance tabs",
+    bar.includes(">Users</a>") && bar.includes(">Maintenance</a>"));
+  check("the tabs are links into the panel",
+    bar.includes('href="/ekey/users"') && bar.includes('href="/ekey/maintenance"'));
+  check("Users is the active tab by default", /class="tab active"[^>]*data-nav="\/users"/.test(bar));
+  check("Maintenance is active on its tab",
+    /class="tab active"[^>]*data-nav="\/maintenance"/.test(storagePanel({ _tab: "maintenance" })._renderToolbar()));
+  check("there is no dropdown any more", !bar.includes("<select"));
   check("_entryId still names a real scanner", p._entryId === "e1");
-  check("the title says which side you are on", head.includes("Fingerprint storage"));
-  check("the picker is disabled while a job runs",
-    storagePanel({ _job: { done: false } })._renderHead().includes('id="scanner" disabled'));
+  check("Refresh is an icon in the bar", bar.includes('id="storage-refresh"'));
+  check("Refresh is disabled while a job runs",
+    /id="storage-refresh" disabled/.test(storagePanel({ _job: { done: false } })._renderToolbar()));
+  check("no ☰ while the sidebar is shown", !bar.includes('id="tb-menu"'));
+  check("☰ on a narrow screen", storagePanel({ _narrow: true })._renderToolbar().includes('id="tb-menu"'));
+  check("☰ when the sidebar is set to always hidden",
+    storagePanel({ _hass: { dockedSidebar: "always_hidden" } })._renderToolbar().includes('id="tb-menu"'));
+
+  const sub = storagePanel({ _mode: "scanner", _scannerView: "page" })._renderToolbar();
+  check("a scanner is a subpage with a way back", sub.includes('id="tb-back"') && sub.includes('data-nav="/maintenance"'));
+  check("titled with that scanner's name", sub.includes("Front door"));
+  check("with its two faces as tabs",
+    sub.includes('data-nav="/scanner/e1"') && sub.includes('data-nav="/scanner/e1/users"'));
+  check("and no database tabs", !sub.includes(">Maintenance</a>"));
+  check("a hostile scanner title is escaped in the bar",
+    !storagePanel({ _mode: "scanner", _scanners: [{ entry_id: "e1", title: HOSTILE, loaded: true }] })
+      ._renderToolbar().includes("<img"));
 }
 
 console.log("matrix chips:");
@@ -400,15 +412,29 @@ console.log("storage mode versus scanner mode:");
   const p = storagePanel({});
   p._renderShell();
   const html = p._body.innerHTML;
-  check("the banner says it is the database", html.includes("not a scanner"));
-  check("the body is styled like the scanner page", p._body.className === "wrap");
+  check("the tabs say it is the database", html.includes(">Users</a>") && html.includes(">Maintenance</a>"));
+  check("the body is styled like the scanner page", p._body.className === "shell");
   check("with the scanner page's card title", html.includes("Users &amp; fingerprints"));
-  check("and a way back to the scanner page", html.includes('id="storage-back"'));
+  check("Enroll is the floating action", html.includes('class="fab" id="storage-enroll"'));
   check("no Add user card in storage mode", !html.includes('id="add-user"'));
-  check("the storage tools are present",
-    html.includes('id="storage-sync"') && html.includes('id="storage-backup"')
-    && html.includes('id="storage-restore"') && html.includes('id="storage-clean"'));
-  check("extras are offered for adoption", html.includes("data-adopt="));
+  check("the Users tab has no maintenance tools",
+    !html.includes('id="storage-backup"') && !html.includes('id="storage-clean"'));
+  check("a user is deleted everywhere with an icon button",
+    /class="icon danger[^"]*" data-purge-user=/.test(html));
+
+  const maint = storagePanel({ _tab: "maintenance" });
+  maint._renderShell();
+  const tools = maint._body.innerHTML;
+  check("the maintenance tools are on the Maintenance tab",
+    tools.includes('id="storage-sync"') && tools.includes('id="storage-backup"')
+    && tools.includes('id="storage-restore"') && tools.includes('id="storage-clean"'));
+  check("Clean storage is a text button there, not a red block",
+    /class="ghost danger" id="storage-clean"/.test(tools));
+  check("extras are offered for adoption", tools.includes("data-adopt="));
+  check("every scanner is listed with its page and its users",
+    tools.includes('data-nav="/scanner/e1"') && tools.includes('data-nav="/scanner/e3/users"'));
+  check("an unloaded scanner says so", tools.includes("Not loaded"));
+  check("no floating action on Maintenance", !tools.includes('class="fab"'));
   /* The branch-order bug this cascade is arranged to avoid. */
   const stale = storagePanel({ _entryId: "e3" });
   stale._renderShell();
@@ -422,8 +448,8 @@ console.log("storage mode versus scanner mode:");
   scanner._renderShell();
   const scannerHtml = scanner._body.innerHTML;
   check("scanner mode offers Sync to storage", scannerHtml.includes('id="sync-to-storage"'));
-  check("scanner mode offers a way into the database", scannerHtml.includes('id="goto-storage"'));
-  check("scanner mode is not tinted", scanner._body.className === "wrap");
+  check("scanner mode offers a way back to the database", scannerHtml.includes('id="tb-back"'));
+  check("scanner mode is not tinted", scanner._body.className === "shell");
   check("scanner mode still renders its own view", scannerHtml.includes('id="start-enroll"'));
 }
 
@@ -437,7 +463,7 @@ console.log("dialogs:");
   check("syncFrom is an overlay", html.includes('class="modal"') && html.includes("modal-box"));
   check("syncFrom has the dialog role",
     html.includes('role="dialog"') && html.includes('aria-modal="true"'));
-  check("syncFrom names the count it will copy", html.includes("Copy 1 fingerprint(s)"));
+  check("syncFrom names the count it will copy", html.includes("Copy up to 1 fingerprint(s)"));
   sync._dialog.entryId = "e3";
   check("an unreadable scanner offers no fabricated count",
     sync._renderStorageModal().includes("Copy all fingerprints"));
@@ -453,13 +479,19 @@ console.log("dialogs:");
   to._dialog.preview = { list_known: false, items: [] };
   check("syncTo offers NO continue over an unreadable list",
     !to._renderScannerModal().includes('id="st-go"'));
-  to._dialog.preview = { list_known: true, new_count: 1, known_count: 1, items: [
-    { apid: "a".repeat(36), user_hint: "Jane", finger_hint: 2, in_database: true },
-    { apid: "c".repeat(36), user_hint: null, finger_hint: null, in_database: false },
+  to._dialog.preview = { list_known: true, new_count: 1, known_count: 0, unchanged_count: 1, items: [
+    { apid: "a".repeat(36), user_hint: "Jane", finger_hint: 2, in_database: true, unchanged: true },
+    { apid: "c".repeat(36), user_hint: null, finger_hint: null, in_database: false, unchanged: false },
   ] };
   html = to._renderScannerModal();
   check("syncTo previews what it will take in", html.includes('id="st-go"'));
   check("syncTo marks what is already stored", html.includes("already in the database"));
+  check("syncTo counts only what it will copy", html.includes("Copy 1<"));
+  to._dialog.preview = { list_known: true, new_count: 0, known_count: 0, unchanged_count: 1, items: [
+    { apid: "a".repeat(36), user_hint: "Jane", finger_hint: 2, in_database: true, unchanged: true },
+  ] };
+  check("syncTo with everything stored offers nothing to copy",
+    to._renderScannerModal().includes("Nothing to copy"));
   check("syncTo names an unassigned fingerprint", html.includes("unassigned on this scanner"));
 
   const backup = base();
@@ -656,95 +688,133 @@ console.log("base64 helpers:");
   check("humanBytes reads in MB", humanBytes(1500000) === "1.4 MB");
 }
 
-console.log("the picker remembers its choice:");
+console.log("the URL decides the view:");
 {
-  /* Without this the page always reopens on the first scanner, so anyone working in
-     the database has to re-pick "Fingerprint storage" after every reload. */
+  /* The URL replaced a dropdown and a choice remembered in localStorage. These pin the
+     mapping, and that the URL is checked against the scanners that really exist. */
   const scanners = [
     { entry_id: "e1", title: "Front door", loaded: true },
     { entry_id: "e2", title: "Back door", loaded: true },
   ];
-
-  {
-    const p = panel({ _scanners: scanners, _entryId: "e1", _mode: "storage" });
-    window.localStorage = fakeStorage();
-    p._rememberSelection();
-    const written = JSON.parse(window.localStorage.written);
-    check("writes the mode", written.mode === "storage");
-    check("writes the scanner alongside it", written.entry_id === "e1");
-  }
-
-  {
-    const p = panel({ _scanners: scanners, _entryId: "e1" });
-    p._applySelection({ mode: "storage", entry_id: "e2" });
-    check("reopens in storage mode", p._mode === "storage");
-    check("reopens on the remembered scanner", p._entryId === "e2");
-  }
-
-  {
-    /* The remembered scanner was deleted from Home Assistant in the meantime. */
-    const p = panel({ _scanners: scanners, _entryId: "e1" });
-    p._applySelection({ mode: "scanner", entry_id: "gone" });
-    check("ignores a scanner that no longer exists", p._entryId === "e1");
-    check("stays in scanner mode", p._mode === "scanner");
-  }
-
-  {
-    /* The sentinel must never come back as an entry id — see STORAGE_ID. */
-    const p = panel({ _scanners: scanners, _entryId: "e1" });
-    p._applySelection({ mode: "storage", entry_id: "__storage__" });
-    check("never restores the sentinel as a scanner", p._entryId === "e1");
-  }
-
-  {
-    const p = panel({ _scanners: scanners, _entryId: "e1" });
-    window.localStorage = fakeStorage("not json at all");
-    check("a corrupt value recalls as nothing", p._recallSelection() === null);
-    window.localStorage = fakeStorage(JSON.stringify("a string, not an object"));
-    check("a non-object value recalls as nothing", p._recallSelection() === null);
-    window.localStorage = fakeStorage();
-    check("an empty store recalls as nothing", p._recallSelection() === null);
-  }
-
-  {
-    /* A private window throws on every access rather than returning null. */
-    const p = panel({ _scanners: scanners, _entryId: "e1", _mode: "storage" });
-    window.localStorage = {
-      getItem() { throw new Error("The operation is insecure."); },
-      setItem() { throw new Error("The operation is insecure."); },
+  /* A Home Assistant that answers every read, and a history that records what the
+     panel did to the address bar. */
+  function routed(state, path) {
+    const p = panel({ _scanners: scanners, _entryId: "e1", _ready: true, ...state });
+    p._route = { prefix: "/ekey", path: path || "" };
+    p._routePath = path || "";
+    p._hass = {
+      connection: { subscribeMessage: async () => () => {} },
+      callWS: async (m) => (m.type === "ekey_ha_app/storage/get"
+        ? { records: [], users: [], scanners: [], extras: [], record_count: 0,
+            user_count: 0, bytes: 0, job: null }
+        : { users: [], unassigned: [], missing: [], scanner_list_known: true }),
     };
-    let threw = false;
-    try {
-      check("a throwing store recalls as nothing", p._recallSelection() === null);
-      p._rememberSelection();
-    } catch (err) {
-      threw = true;
-    }
-    check("a throwing store does not break the panel", !threw);
-    window.localStorage = fakeStorage();
+    p._openPage = async () => {};
+    return p;
+  }
+  const pushed = [];
+  window.history = {
+    pushState: (s, t, url) => pushed.push(["push", url]),
+    replaceState: (s, t, url) => pushed.push(["replace", url]),
+  };
+  const events = [];
+  window.dispatchEvent = (ev) => events.push(ev.type);
+  globalThis.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } };
+  const parseRouteOf = Panel.helpers.parseRoute;
+
+  check("no path is the Users tab", parseRouteOf("").view === "users");
+  check("/users is the Users tab", parseRouteOf("/users").view === "users");
+  check("/maintenance is the Maintenance tab", parseRouteOf("/maintenance").view === "maintenance");
+  check("/scanner/<id> is that scanner's page",
+    parseRouteOf("/scanner/e1").view === "scannerPage" && parseRouteOf("/scanner/e1").entryId === "e1");
+  check("/scanner/<id>/users is its users",
+    parseRouteOf("/scanner/e1/users").view === "scannerUsers");
+  check("an escaped id is decoded", parseRouteOf("/scanner/a%2Fb").entryId === "a/b");
+  check("a malformed escape does not throw", parseRouteOf("/scanner/%E0%A4%A").view === "scannerPage");
+  check("anything else falls back to Users", parseRouteOf("/nonsense").view === "users");
+
+  {
+    const p = routed({ _mode: "scanner" }, "/maintenance");
+    p._applyRoute();
+    await Promise.resolve();
+    check("a tab path opens the database side", p._mode === "storage");
+    check("on the tab it names", p._tab === "maintenance");
   }
 
   {
-    check("applying nothing changes nothing", (() => {
-      const p = panel({ _scanners: scanners, _entryId: "e1" });
-      p._applySelection(null);
-      return p._entryId === "e1" && p._mode === "scanner";
-    })());
+    const p = routed({ _mode: "storage", _tab: "users", _storage: { users: [] } });
+    let reloads = 0;
+    p._load = async () => { reloads++; };
+    p._routePath = "/maintenance";
+    p._applyRoute();
+    check("switching tabs is a re-render, not a reload", reloads === 0 && p._tab === "maintenance");
   }
 
   {
-    /* The trap remembering the mode would otherwise create: with no scanners the head
-       renders the storage title but the body renders the no-scanners card, and the
-       picker is not drawn at all — so there is no way out, and the next load restores
-       it again. */
-    const p = panel({ _scanners: [], _entryId: null });
-    p._applySelection({ mode: "storage", entry_id: null });
-    check("storage mode is not restored with no scanners", p._mode === "scanner");
-
-    const stuck = panel({ _scanners: [], _entryId: null, _mode: "storage" });
-    const head = stuck._renderHead();
-    check("that state really has no picker to leave by", !head.includes('id="scanner"'));
+    const p = routed({ _mode: "storage" }, "/scanner/e2/users");
+    p._applyRoute();
+    await Promise.resolve();
+    check("a scanner path selects that scanner", p._entryId === "e2" && p._mode === "scanner");
+    check("and the face it names", p._scannerView === "users");
   }
+
+  {
+    const p = routed({ _mode: "scanner", _entryId: "e1", _scannerView: "page" }, "/scanner/e1/users");
+    let reloads = 0;
+    p._load = async () => { reloads++; };
+    p._applyRoute();
+    check("the other face of the same scanner needs no reload",
+      reloads === 0 && p._scannerView === "users");
+  }
+
+  {
+    /* A bookmark to a scanner that has since been removed. */
+    pushed.length = 0;
+    const p = routed({ _mode: "storage" }, "/scanner/gone");
+    p._applyRoute();
+    await Promise.resolve();
+    check("an unknown scanner lands on Maintenance",
+      p._tab === "maintenance" && p._mode === "storage");
+    check("and the address is replaced, not pushed",
+      pushed.length === 1 && pushed[0][0] === "replace" && pushed[0][1] === "/ekey/maintenance");
+  }
+
+  {
+    pushed.length = 0;
+    events.length = 0;
+    const p = routed({ _mode: "storage", _tab: "users", _storage: { users: [] } });
+    p._navigate("/maintenance");
+    check("navigating pushes the panel's URL", pushed[0][0] === "push" && pushed[0][1] === "/ekey/maintenance");
+    check("and tells Home Assistant's router", events.includes("location-changed"));
+    check("and changes the view without waiting for it", p._tab === "maintenance");
+    let applied = 0;
+    p._applyRoute = () => { applied++; };
+    p.route = { prefix: "/ekey", path: "/maintenance" };
+    check("the router's echo of the same path changes nothing", applied === 0);
+    p.route = { prefix: "/ekey", path: "/users" };
+    check("a different path from the router is applied", applied === 1);
+  }
+
+  {
+    const p = routed({ _ready: false });
+    let applied = 0;
+    p._applyRoute = () => { applied++; };
+    p.route = { prefix: "/ekey", path: "/maintenance" };
+    check("a route before the scanner list is read waits for it",
+      applied === 0 && p._routePath === "/maintenance");
+  }
+
+  {
+    /* No scanners: no tabs to leave by and nothing to route to — only the card that
+       says how to add one. */
+    const p = routed({ _scanners: [], _entryId: null }, "/maintenance");
+    p._renderShell();
+    const html = p._body.innerHTML;
+    check("with no scanner there are no tabs", !html.includes('class="tab'));
+    check("and the card says where to add one", html.includes("Devices &amp; services"));
+  }
+  delete window.history;
+  delete window.dispatchEvent;
 }
 
 console.log("switching view:");
@@ -775,7 +845,6 @@ console.log("switching view:");
     check("it closes any open dialog", p._dialog === null);
     check("it drops the cached form fields", Object.keys(p._formCache).length === 0);
     check("it never stores the sentinel as a scanner", p._entryId === "e1");
-    check("it remembers the choice", JSON.parse(window.localStorage.written).mode === "storage");
   }
 
   {
@@ -865,13 +934,14 @@ console.log("refresh asks the scanners:");
                    record_count: 0, user_count: 0, bytes: 0, job: null };
     const pending = p._refresh();
     check("the button says what it is doing",
-      p._renderStorageUsers().includes("Asking the scanners…"));
+      p._renderToolbar().includes("Asking the scanners…"));
     check("and cannot be pressed twice",
-      /id="storage-refresh" disabled/.test(p._renderStorageUsers()));
+      /id="storage-refresh" disabled/.test(p._renderToolbar()));
     inFlight({ records: [], users: [], scanners: [], extras: [], record_count: 0,
                user_count: 0, bytes: 0, job: null });
     await pending;
-    check("and goes back to Refresh", p._renderStorageUsers().includes(">Refresh<"));
+    check("and goes back to Refresh",
+      p._renderToolbar().includes('aria-label="Refresh"') && !/id="storage-refresh" disabled/.test(p._renderToolbar()));
   }
 
   {
@@ -934,8 +1004,10 @@ console.log("enrolling from the database:");
     check("and says so", html.includes("Starting…"));
   }
 
-  check("the storage view offers it", storagePanel({})._renderStorageUsers()
+  check("the storage view offers it", storagePanel({})._renderFab()
     .includes('id="storage-enroll"'));
+  check("not while a job runs", /id="storage-enroll" disabled/.test(
+    storagePanel({ _job: { done: false } })._renderFab()));
 }
 
 console.log("deleting everywhere:");
@@ -973,7 +1045,9 @@ console.log("deleting everywhere:");
     const p = storagePanel({});
     const html = p._renderStorageUsers();
     check("every finger row offers it", (html.match(/data-purge=/g) || []).length === 2);
-    check("the row action is marked dangerous", html.includes('class="sm ghost danger"'));
+    check("the row action is marked dangerous", /class="icon danger[^"]*" data-purge=/.test(html));
+    check("and says what it does to a screen reader", html.includes('aria-label="Jane finger 2 everywhere…"')
+      || html.includes("Delete Jane finger 2 everywhere…"));
   }
 
   {
@@ -1140,10 +1214,15 @@ console.log("scanner page:");
       p._page.url === "https://fp-sensor.local:8080/#token=t%2Fk%2B1");
     check("and offers the same address for a new tab", p._page.external === p._page.url);
     check("the page view is the default", p._pageShown());
-    const head = p._renderHead();
-    check("the head names the scanner", head.includes("fp-sensor.local:8080"));
-    check("the head offers Home Assistant's side of it",
-      head.includes('id="view-toggle"') && head.includes("Users &amp; persons"));
+    const head = p._renderToolbar();
+    check("the top bar names the scanner", head.includes("fp-sensor.local:8080"));
+    check("the top bar offers Home Assistant's side of it",
+      head.includes('data-nav="/scanner/dev/users"') && head.includes("Users &amp; persons"));
+    check("the new-tab link is an icon in the top bar",
+      head.includes('id="tb-external"') && head.includes('target="_blank"'));
+    check("so the page itself has no link row above the frame", p._renderPageStatus() === "");
+    p._scannerView = "users";
+    check("the users face has no new-tab icon", !p._renderToolbar().includes('id="tb-external"'));
   }
 
   {

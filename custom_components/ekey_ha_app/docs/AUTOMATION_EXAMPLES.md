@@ -1,6 +1,6 @@
 # ekey Home Assistant Automation Examples
 
-This document provides example automations for the **ekey module App** integration.
+This document provides example automations for the **ekey module** integration.
 
 ## Where things belong
 

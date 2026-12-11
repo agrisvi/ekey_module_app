@@ -272,6 +272,29 @@ def stored_apids(data: dict[str, Any]) -> set[str]:
     return set((data.get("records") or {}).keys())
 
 
+def already_stored(
+    data: dict[str, Any],
+    apid: str,
+    username: str | None,
+    finger: Any,
+    ha_person: str | None = None,
+) -> bool:
+    """Whether the database already holds this APID for the same person and finger.
+
+    A sync reads such a template again only to write back what is already there:
+    an APID names one enrolment, so the same APID under the same owner and finger
+    is the same template. Only a record that actually carries a template counts —
+    a metadata-only one still needs the read.
+    """
+    record = (data.get("records") or {}).get(str(apid).strip().lower())
+    if not record or not record.get("template"):
+        return False
+    return (
+        record.get("person_key") == person_key(username, ha_person)
+        and record.get("finger") == (finger if isinstance(finger, int) else 0)
+    )
+
+
 def pushable(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Records that could actually be written to a scanner.
 

@@ -28,11 +28,70 @@ const FINGER_COUNT = 10;
    `users/get` answer "that scanner is not set up" — both silently. */
 const STORAGE_ID = "__storage__";
 
-/* Where the last "Scanner or storage" choice is remembered, so the page reopens where
-   it was left rather than always on the first scanner. Per browser, not per Home
-   Assistant user, and it holds nothing sensitive: which of the two views was open and
-   an entry id that is already visible in the picker. */
-const SELECTION_KEY = "ekey-panel.selection";
+/* Where the panel is, as a path under its own URL (/ekey):
+
+     /users, or nothing        the Users tab — the database's users and their fingers
+     /maintenance              the Maintenance tab — scanners, backup, restore, sync, clean
+     /scanner/<id>             subpage: that scanner's own page, framed
+     /scanner/<id>/users       subpage: Home Assistant's side of that scanner
+
+   The URL replaced a "Scanner or storage" dropdown and a remembered choice in
+   localStorage. A URL can be bookmarked, the browser's Back button works, and two
+   tabs can show two different places — none of which the remembered choice could do. */
+function parseRoute(path) {
+  const parts = String(path || "").split("/").filter(Boolean);
+  if (parts[0] === "scanner" && parts[1]) {
+    let entryId = parts[1];
+    try {
+      entryId = decodeURIComponent(entryId);
+    } catch (err) {
+      /* A malformed escape is just an id that matches no scanner. */
+    }
+    return { view: parts[2] === "users" ? "scannerUsers" : "scannerPage", entryId };
+  }
+  if (parts[0] === "maintenance") return { view: "maintenance" };
+  return { view: "users" };
+}
+
+/* Material Design Icons paths (Apache-2.0, the set Home Assistant itself uses), inlined:
+   <ha-icon> and <ha-svg-icon> are frontend internals, and an icon that disappears on a
+   frontend update is not worth the saved bytes. */
+const ICONS = {
+  menu: "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z",
+  back: "M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z",
+  refresh: "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 " +
+    "18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 " +
+    "12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z",
+  plus: "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z",
+  openNew: "M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5C3.89,3 " +
+    "3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z",
+  delete: "M6,19A2,2 0 0,0 8,21H16A2,2 0 0,0 18,19V7H6V19M8,9H16V19H8V9M15.5,4L14.5,3H9.5L8.5," +
+    "4H5V6H19V4H15.5Z",
+  unfoldMore: "M12,18.17L8.83,15L7.42,16.41L12,21L16.59,16.41L15.17,15M12,5.83L15.17,9L16.58," +
+    "7.59L12,3L7.41,7.59L8.83,9L12,5.83Z",
+  unfoldLess: "M16.59,5.41L15.17,4L12,7.17L8.83,4L7.41,5.41L12,10M7.41,18.59L8.83,20L12,16.83L15.17," +
+    "20L16.58,18.59L12,14L7.41,18.59Z",
+  chevron: "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z",
+};
+
+function icon(name) {
+  return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+}
+
+/* The alert icons as CSS masks, so a message keeps being one element with one class —
+   every dialog and every test reads `.msg` — and still looks like Home Assistant's
+   ha-alert. */
+function maskUrl(path) {
+  return `url("data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='${path}'/></svg>`)}")`;
+}
+const ALERT_WARN = maskUrl("M12,2L1,21H23M12,6L19.53,19H4.47M11,10V14H13V10M11,16V18H13V16");
+const ALERT_ERR = maskUrl("M11,15H13V17H11V15M11,7H13V13H11V7M12,2C6.47,2 2,6.5 2,12A10,10 0 0,0 " +
+  "12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8," +
+  "8 0 0,1 12,20Z");
+const ALERT_OK = maskUrl("M12 2C6.5 2 2 6.5 2 12S6.5 22 12 22 22 17.5 22 12 17.5 2 12 2M12 20C7.59 " +
+  "20 4 16.41 4 12S7.59 4 12 4 20 7.59 20 12 16.41 20 12 20M16.59 7.58L10 14.17L7.41 11.59L6 13L10 " +
+  "17L18 9L16.59 7.58Z");
 
 /* Below this many scanners, never collapse the healthy chips: with three columns
    the whole row fits and collapsing hides information for no gain. At four and up,
@@ -49,23 +108,63 @@ const CHUNK_BYTES = 256 * 1024;
 const MAX_RESTORE_BYTES = 32 * 1024 * 1024;
 
 const STYLE = `
-  :host { display: block; }
-  .wrap { max-width: 1000px; margin: 0 auto; padding: 16px; }
-  .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-  /* The text shrinks and wraps; the picker keeps its place on the right. Without a basis
-     a long subtitle (the storage one) claimed the whole row and pushed the picker under it.
-     It still drops below on a narrow screen, where both cannot fit side by side. */
-  .head > :first-child { flex: 1 1 320px; min-width: 0; }
-  .head > :last-child:not(:first-child) { flex: 0 0 auto; }
-  h1 { font-size: 1.5rem; margin: 0 0 4px; color: var(--primary-text-color); font-weight: 500; }
-  .sub { color: var(--secondary-text-color); font-size: 0.9rem; margin: 0; }
-  .card {
-    background: var(--card-background-color, #fff);
-    border-radius: var(--ha-card-border-radius, 12px);
-    box-shadow: var(--ha-card-box-shadow, 0 2px 4px rgba(0,0,0,.08));
-    padding: 16px; margin: 16px 0; color: var(--primary-text-color);
+  /* A column the height of the window, so the scanner page's frame can take whatever is
+     left under the top bar instead of guessing a pixel height for it. */
+  :host { display: flex; flex-direction: column; min-height: 100vh;
+          background: var(--primary-background-color, #fafafa); color: var(--primary-text-color);
+          font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, sans-serif)); }
+  .shell { display: block; }
+
+  /* ---- top bar: the same surface, height and tab treatment as a dashboard's header ---- */
+  .toolbar { position: sticky; top: 0; z-index: 4;
+             background: var(--app-header-background-color, var(--primary-background-color, #fafafa));
+             color: var(--app-header-text-color, var(--primary-text-color));
+             border-bottom: var(--app-header-border-bottom, 1px solid var(--divider-color, #e0e0e0)); }
+  .tb-row { display: flex; align-items: center; gap: 4px; height: var(--header-height, 56px);
+            padding: 0 8px 0 16px; box-sizing: border-box; }
+  .tb-row.lead { padding-left: 4px; }
+  .tb-title { font-size: var(--ha-font-size-xl, 20px); font-weight: 400; white-space: nowrap;
+              overflow: hidden; text-overflow: ellipsis; margin: 0 12px 0 0; min-width: 0; }
+  .tb-row.lead .tb-title { margin-left: 4px; }
+  .tabs { display: flex; align-self: stretch; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { display: flex; align-items: center; padding: 0 16px; position: relative; white-space: nowrap;
+         color: inherit; opacity: .75; text-decoration: none; font-size: 14px; font-weight: 500;
+         letter-spacing: .1px; }
+  .tab:hover { opacity: 1; background: rgba(127,127,127,.08); }
+  .tab.active { opacity: 1; color: var(--app-header-selection-bar-color, var(--primary-color, #03a9f4)); }
+  .tab.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px;
+                       border-radius: 2px 2px 0 0;
+                       background: var(--app-header-selection-bar-color, var(--primary-color, #03a9f4)); }
+  .tb-spacer { flex: 1 1 auto; }
+  /* Tabs drop to a row of their own when the title and the tabs no longer fit together,
+     rather than squeezing either of them. */
+  .tabs-row { display: none; height: 48px; padding: 0 8px; }
+  @media (max-width: 600px) {
+    .tb-row .tabs { display: none; }
+    .tabs-row { display: flex; }
   }
-  h2 { font-size: 1.05rem; margin: 0 0 12px; font-weight: 500; }
+  button.icon, a.icon { display: inline-flex; align-items: center; justify-content: center;
+                        width: 40px; height: 40px; padding: 0; border-radius: 50%; border: none;
+                        background: transparent; color: inherit; flex: 0 0 auto; }
+  button.icon:hover:not([disabled]), a.icon:hover { background: rgba(127,127,127,.12); }
+  .ic { width: 24px; height: 24px; fill: currentColor; display: block; }
+
+  /* ---- page body ---- */
+  .content { max-width: 1040px; margin: 0 auto; padding: 16px 16px 96px; box-sizing: border-box; width: 100%; }
+  .content.page { padding: 0 16px; }
+  .content.page > .card, .content.page > .msg.show { margin-top: 16px; }
+  @media (max-width: 600px) { .content { padding: 8px 8px 96px; } }
+  .card {
+    background: var(--ha-card-background, var(--card-background-color, #fff));
+    border-radius: var(--ha-card-border-radius, 12px);
+    border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--divider-color, #e0e0e0));
+    box-shadow: var(--ha-card-box-shadow, none);
+    padding: 16px; margin: 0 0 16px; color: var(--primary-text-color);
+  }
+  .card-head { display: flex; align-items: center; gap: 4px; margin: -4px -8px 8px 0; }
+  .card-head h2 { flex: 1 1 auto; margin: 0; }
+  h2 { font-size: var(--ha-font-size-l, 1.15rem); margin: 0 0 12px; font-weight: 400; line-height: 1.4; }
   label { display: block; font-size: 0.8rem; color: var(--secondary-text-color); margin: 12px 0 4px; }
   input[type=text], select {
     width: 100%; box-sizing: border-box; padding: 8px 10px; font-size: 0.95rem;
@@ -75,19 +174,54 @@ const STYLE = `
   .row { display: flex; gap: 12px; flex-wrap: wrap; }
   .row > * { flex: 1 1 200px; }
   .bar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
+
+  /* ---- buttons: one filled main action, everything else a plain text button ---- */
   button {
-    font: inherit; font-size: 0.9rem; padding: 8px 16px; border-radius: 6px; cursor: pointer;
-    border: none; background: var(--primary-color, #03a9f4); color: var(--text-primary-color, #fff);
+    font: inherit; font-size: 14px; font-weight: 500; letter-spacing: .1px; line-height: 20px;
+    padding: 8px 16px; min-height: 36px; border-radius: var(--ha-button-border-radius, 18px);
+    cursor: pointer; border: none;
+    background: var(--primary-color, #03a9f4); color: var(--text-primary-color, #fff);
   }
-  button.ghost { background: transparent; color: var(--primary-color, #03a9f4); border: 1px solid var(--divider-color, #e0e0e0); }
+  button:hover:not([disabled]) { filter: brightness(1.06); }
+  button.ghost { background: transparent; color: var(--primary-color, #03a9f4); }
+  button.ghost:hover:not([disabled]) { background: rgba(var(--rgb-primary-color, 3,169,244), .08); filter: none; }
+  /* Red and filled only where the destructive step is confirmed — inside a dialog. On the
+     page a destructive entry point is a red text button: findable, not shouting. */
   button.danger { background: var(--error-color, #db4437); color: #fff; }
-  button.sm { padding: 4px 10px; font-size: 0.8rem; }
-  button[disabled] { opacity: 0.5; cursor: not-allowed; }
-  .item { border: 1px solid var(--divider-color, #e0e0e0); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
-  .item .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button.ghost.danger { background: transparent; color: var(--error-color, #db4437); }
+  button.ghost.danger:hover:not([disabled]) { background: rgba(var(--rgb-error-color, 219,68,55), .08); }
+  button.sm { padding: 4px 12px; min-height: 30px; font-size: 13px; }
+  button[disabled] { opacity: 0.45; cursor: not-allowed; filter: none; }
+  button.icon.danger { background: transparent; color: var(--secondary-text-color); }
+  button.icon.danger:hover:not([disabled]) { color: var(--error-color, #db4437); }
+  .ic-sm .ic { width: 20px; height: 20px; }
+
+  /* The one main action of the Users tab, where Home Assistant's own list pages put it. */
+  .fab { position: fixed; right: 24px; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); z-index: 5;
+         display: inline-flex; align-items: center; gap: 8px; height: 56px; padding: 0 20px 0 16px;
+         border-radius: 16px; box-shadow: 0 3px 8px rgba(0,0,0,.25); }
+  .fab .ic { width: 24px; height: 24px; }
+  @media (max-width: 600px) { .fab { right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); } }
+
+  /* Rows of the Maintenance tab: a label and its status on the left, actions on the right. */
+  .line { display: flex; align-items: center; gap: 12px; padding: 10px 0; flex-wrap: wrap;
+          border-top: 1px solid var(--divider-color, #e0e0e0); }
+  .line:first-of-type { border-top: none; }
+  .line > .grow { flex: 1 1 240px; min-width: 0; }
+  .line .title { font-weight: 500; overflow-wrap: anywhere; }
+  .stat { font-size: 0.85rem; color: var(--secondary-text-color); }
+  a.textlink { color: var(--primary-color, #03a9f4); text-decoration: none; font-size: 14px; font-weight: 500; }
+  a.textlink:hover { text-decoration: underline; }
+  .foot { text-align: center; color: var(--secondary-text-color); font-size: 0.8rem; margin: 8px 0 0; }
+
+  .item { border: 1px solid var(--divider-color, #e0e0e0); border-radius: 8px; padding: 8px 8px 8px 12px; margin-bottom: 8px; }
+  /* The name side shrinks and wraps its badges; the row's own buttons stay on the right
+     instead of dropping onto a line of their own on a phone. */
+  .item .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .item .top > .who { flex: 1 1 auto; }
   .name { font-weight: 500; }
   .who { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
-  .count { color: var(--secondary-text-color); font-size: 0.8rem; margin-left: 8px; }
+  .count { color: var(--secondary-text-color); font-size: 0.8rem; margin-left: 8px; white-space: nowrap; }
   button.fold { background: transparent; color: var(--primary-text-color); padding: 4px; line-height: 0; }
   button.fold:hover { background: var(--secondary-background-color, rgba(0,0,0,.06)); }
   button.fold svg { width: 16px; height: 16px; transition: transform .15s; }
@@ -101,11 +235,23 @@ const STYLE = `
   .badge.ok { background: rgba(76,175,80,.16); color: var(--success-color, #4caf50); }
   .badge.warn { background: rgba(255,152,0,.16); color: var(--warning-color, #ff9800); }
   .hint { color: var(--secondary-text-color); font-size: 0.8rem; margin: 8px 0 0; line-height: 1.45; }
-  .msg { margin-top: 12px; font-size: 0.88rem; padding: 10px 12px; border-radius: 6px; display: none; }
+  /* Shaped like Home Assistant's ha-alert: a tinted box, a coloured icon, text in the
+     normal text colour — coloured text on a tint of the same colour is hard to read. */
+  .msg { margin-top: 12px; font-size: 0.88rem; line-height: 1.45; padding: 10px 12px 10px 44px;
+         border-radius: var(--ha-border-radius-md, 8px); display: none; position: relative;
+         color: var(--primary-text-color); --tint: 3,169,244; --tone: var(--info-color, #039be5);
+         background: rgba(var(--tint), .12); }
+  .msg::before { content: ""; position: absolute; left: 12px; top: 10px; width: 20px; height: 20px;
+                 background: var(--tone); -webkit-mask: ${ALERT_WARN} center / contain no-repeat;
+                 mask: ${ALERT_WARN} center / contain no-repeat; }
   .msg.show { display: block; }
-  .msg.err { background: rgba(219,68,55,.12); color: var(--error-color, #db4437); }
-  .msg.ok { background: rgba(76,175,80,.12); color: var(--success-color, #4caf50); }
-  .msg.warn { background: rgba(255,152,0,.12); color: var(--warning-color, #ff9800); }
+  .msg.err { --tint: var(--rgb-error-color, 219,68,55); --tone: var(--error-color, #db4437); }
+  .msg.err::before { -webkit-mask-image: ${ALERT_ERR}; mask-image: ${ALERT_ERR}; }
+  .msg.ok { --tint: var(--rgb-success-color, 67,160,71); --tone: var(--success-color, #43a047); }
+  .msg.ok::before { -webkit-mask-image: ${ALERT_OK}; mask-image: ${ALERT_OK}; }
+  .msg.warn { --tint: var(--rgb-warning-color, 255,166,0); --tone: var(--warning-color, #ffa600); }
+  .msg .bar { margin-top: 8px; }
+  .content > .msg.show { margin-top: 0; margin-bottom: 16px; }
   .progress { font-size: 0.95rem; margin: 8px 0; }
   .muted { color: var(--secondary-text-color); }
   .empty { color: var(--secondary-text-color); font-size: 0.88rem; }
@@ -151,7 +297,7 @@ const STYLE = `
   .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
           font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; white-space: nowrap;
           border: 1px solid transparent; }
-  .chip-n { overflow: hidden; text-overflow: ellipsis; max-width: 11ch; }
+  .chip-n { overflow: hidden; text-overflow: ellipsis; max-width: 18ch; }
   .chip-s { font-weight: 600; }
   .chip.ok      { background: rgba(76,175,80,.16); color: var(--success-color, #4caf50); }
   .chip.missing { background: rgba(255,152,0,.16); color: var(--warning-color, #ff9800); }
@@ -164,9 +310,10 @@ const STYLE = `
   @media (max-width: 600px) { .chips { justify-content: flex-start; } }
 
   /* Storage mode used to be tinted (a stripe on every card, a banner card, a tag) so the
-     DATABASE could not be mistaken for a scanner. It now shares the scanner page's design
-     on purpose: the title, the subtitle and the scanner chips on every finger are what say
-     which side this is. */
+     DATABASE could not be mistaken for a scanner. The tabs and the URL now say where you
+     are: the database is the Users and Maintenance tabs, a scanner is a subpage with a
+     back arrow and that scanner's name in the top bar. */
+  .legend { font-size: 0.75rem; }
 
   .joblist { max-height: 40vh; overflow: auto; margin-top: 8px; }
   .track { height: 6px; border-radius: 999px; background: var(--divider-color, #e0e0e0);
@@ -179,14 +326,15 @@ const STYLE = `
              clip: rect(0 0 0 0); white-space: nowrap; }
 
   /* The selected scanner's own page. Full width, unlike the cards: the backend's page
-     has its own layout and margins. Height leaves room for the head above it. */
-  .frame { padding: 0 16px 16px; }
-  .frame iframe { display: block; width: 100%; height: calc(100vh - 150px); min-height: 420px;
+     has its own layout and margins. It takes whatever height the top bar leaves. */
+  .frame { flex: 1 1 auto; display: flex; padding: 16px; min-height: 420px; box-sizing: border-box; }
+  .frame iframe { display: block; flex: 1 1 auto; width: 100%; min-height: 400px;
                   border: 0; border-radius: var(--ha-card-border-radius, 12px);
                   background: var(--card-background-color, #fff); }
-  a.btnlink { display: inline-block; padding: 8px 16px; border-radius: 4px; text-decoration: none;
-              font-size: 0.9rem; }
-  a.btnlink.ghost { color: var(--primary-color, #03a9f4); border: 1px solid var(--divider-color, #e0e0e0); }
+  @media (max-width: 600px) { .frame { padding: 8px; } }
+  a.btnlink { display: inline-block; padding: 8px 16px; border-radius: var(--ha-button-border-radius, 18px);
+              text-decoration: none; font-size: 14px; font-weight: 500; }
+  a.btnlink.ghost { color: var(--primary-color, #03a9f4); }
 `;
 
 function esc(value) {
@@ -314,16 +462,54 @@ class EkeyPanel extends HTMLElement {
     this._frameSrc = "";          // what the iframe was last pointed at
     this._ingressTimer = null;    // keeps the ingress session cookie valid
     this._ingressSession = null;
+
+    /* Which tab the database side shows. Both read the same storage/get reply, so
+       switching between them is a re-render, not a reload. */
+    this._tab = "users";          // "users" | "maintenance"
+    this._route = null;           // Home Assistant's { prefix, path } for this panel
+    this._routePath = "";         // the path part, as last applied
+    this._ready = false;          // the scanner list has been read; routes can resolve
+    this._narrow = false;         // Home Assistant hides the sidebar: show ☰
+  }
+
+  /* Home Assistant sets `route` on a panel whenever its URL changes — including the
+     changes this panel makes itself through _navigate. Only a different path counts:
+     the same object is re-assigned on unrelated renders. */
+  set route(route) {
+    this._route = route || null;
+    const path = (route && route.path) || "";
+    if (path === this._routePath) return;
+    this._routePath = path;
+    if (this._ready) this._applyRoute();
+  }
+
+  get route() {
+    return this._route;
+  }
+
+  set narrow(value) {
+    const next = !!value;
+    if (next === this._narrow) return;
+    this._narrow = next;
+    if (this._body) this._render();
+  }
+
+  get narrow() {
+    return this._narrow;
   }
 
   /* HA assigns this on every render of the panel, so it must stay cheap: only
      the first assignment bootstraps. */
   set hass(hass) {
+    const docked = this._hass && this._hass.dockedSidebar;
     this._hass = hass;
     if (!this._booted && hass) {
       this._booted = true;
       this._boot();
+      return;
     }
+    /* The ☰ button follows the sidebar setting ("always hidden"), which arrives here. */
+    if (hass && hass.dockedSidebar !== docked && this._body) this._render();
   }
 
   get hass() {
@@ -537,10 +723,9 @@ class EkeyPanel extends HTMLElement {
       return `<div class="card"><h2>The scanner page cannot be shown here</h2>
           <p class="hint">${esc(page.error)}</p>${link}</div>`;
     }
-    /* Kept visible above a working frame too. A certificate the browser does not trust
-       fails INSIDE the frame, where this panel cannot see it — opening the address in a
-       tab is where the browser lets you inspect and accept it. */
-    return page.external ? link : "";
+    /* Over a working frame the new-tab link is an icon in the top bar (_renderToolbar),
+       so the frame starts right under it. */
+    return "";
   }
 
   _say(text, kind) {
@@ -548,50 +733,79 @@ class EkeyPanel extends HTMLElement {
     this._render();
   }
 
-  /* The picker's choice outlives the page. Every access to localStorage is wrapped:
-     it throws outright in a private window, with site data blocked, and in a
-     partitioned iframe — and not remembering a dropdown is not worth an error. */
-  _recallSelection() {
+  // ---------------------------------------------------------------- navigation
+
+  /* The panel's own base path, as Home Assistant reports it. "/ekey" is the
+     registered url path (PANEL_URL_PATH) and only a fallback. */
+  _prefix() {
+    return (this._route && this._route.prefix) || "/ekey";
+  }
+
+  /* Exactly what Home Assistant's own navigate() does: change the address, then tell
+     the frontend's router, which hands the panel its new `route`. The view is applied
+     here as well rather than waiting for that round trip, so the panel does not depend
+     on the router's timing — the route setter then sees an unchanged path and stops. */
+  _navigate(path, { replace = false } = {}) {
+    const url = `${this._prefix()}${path}`;
     try {
-      const saved = JSON.parse(window.localStorage.getItem(SELECTION_KEY));
-      return saved && typeof saved === "object" ? saved : null;
+      if (replace) window.history.replaceState(null, "", url);
+      else window.history.pushState(null, "", url);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace } }));
     } catch (err) {
-      return null;
+      /* No history (a test, an embedded view): the view still changes below. */
     }
+    this._routePath = path;
+    if (this._ready) this._applyRoute();
   }
 
-  _rememberSelection() {
+  /* Somewhere else in Home Assistant — the integration's settings page, say. */
+  _navigateAway(url) {
     try {
-      window.localStorage.setItem(
-        SELECTION_KEY,
-        JSON.stringify({ mode: this._mode, entry_id: this._entryId }),
-      );
+      window.history.pushState(null, "", url);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
     } catch (err) {
-      /* Nothing to do and nothing to say: the panel still works, it just opens on
-         the first scanner next time. */
+      window.location.href = url;
     }
   }
 
-  /* Checked against the live scanner list, never trusted: a remembered scanner that
-     has since been deleted must not leave the picker naming something that is gone,
-     and a remembered mode must not resurrect STORAGE_ID as an entry id. */
-  _applySelection(saved) {
-    if (!saved) return;
-    if (saved.entry_id && this._scanners.some((s) => s.entry_id === saved.entry_id)) {
-      this._entryId = saved.entry_id;
+  /* The URL decides the view. Checked against the live scanner list, never trusted:
+     a bookmarked scanner that has since been removed lands on Maintenance, where the
+     scanners that DO exist are listed, rather than on a page about something gone. */
+  _applyRoute() {
+    const route = parseRoute(this._routePath);
+    if (!this._scanners.length) {
+      /* Nothing to show but the "no scanner" card, whatever the URL says. */
+      this._render();
+      return;
     }
-    /* Only when there is a picker to leave by. With no scanners configured the head
-       would render the storage title while the body renders "No ekey scanner is
-       configured yet" — and the picker is not drawn at all, so that state has no exit
-       and the next load would restore it again. Storage mode is only ever entered
-       from a control that needs a scanner to exist, so this simply keeps it that way. */
-    if (saved.mode === "storage" && this._scanners.length) this._mode = "storage";
+    if (route.view === "users" || route.view === "maintenance") {
+      this._tab = route.view;
+      if (this._mode !== "storage") {
+        this._selectMode(STORAGE_ID);
+      } else {
+        this._render();
+      }
+      return;
+    }
+    if (!this._scanners.some((s) => s.entry_id === route.entryId)) {
+      this._navigate("/maintenance", { replace: true });
+      return;
+    }
+    const view = route.view === "scannerUsers" ? "users" : "page";
+    if (this._mode === "scanner" && this._entryId === route.entryId) {
+      /* Same scanner, other face: the users list and the page are already loaded. */
+      this._scannerView = view;
+      this._render();
+      return;
+    }
+    this._scannerView = view;
+    this._selectMode(route.entryId);
   }
 
-  /* The one way into either view. The dropdown and the "Open fingerprint storage"
+  /* The one way into either side. The dropdown and the "Open fingerprint storage"
      button used to do this separately and cleared different things — the button left
      an open dialog, a half-finished edit and the picker's own state on screen under
-     the other view's title. */
+     the other view's title. Now only _applyRoute calls it, for the same reason. */
   async _selectMode(value) {
     this._mode = value === STORAGE_ID ? "storage" : "scanner";
     /* Only a real scanner is ever stored: the sentinel must not reach the backend —
@@ -610,7 +824,6 @@ class EkeyPanel extends HTMLElement {
        that scanner's data. The empty card says "reading" and means it. */
     this._data = null;
     this._storage = null;
-    this._rememberSelection();
     if (this._mode === "scanner") this._openPage();
     else this._stopIngress();
     await this._subscribe();
@@ -648,17 +861,27 @@ class EkeyPanel extends HTMLElement {
       this._persons = (persons && persons.persons) || [];
       const loaded = this._scanners.find((s) => s.loaded);
       this._entryId = (loaded || this._scanners[0] || {}).entry_id || null;
-      this._applySelection(this._recallSelection());
-      /* Opening the tab always starts on the fingerprint storage — the overview of every
-         scanner — whatever view was left last time. The remembered scanner stays the one
-         the picker's scanner entries and "Back to the scanner page" go to. Not with no
-         scanner configured: that view needs one (see _applySelection). */
-      if (this._scanners.length) this._mode = "storage";
     } catch (err) {
       this._say(`Could not read the scanner list: ${err.message || err}`, "err");
       return;
     }
-    if (this._mode === "scanner") this._openPage();
+    this._ready = true;
+    /* The URL picks the first view. Without scanners there is only the "no scanner"
+       card, and scanner mode is what renders it. */
+    const route = parseRoute(this._routePath);
+    if (this._scanners.length) {
+      const known = route.entryId && this._scanners.some((s) => s.entry_id === route.entryId);
+      if (known) {
+        this._mode = "scanner";
+        this._entryId = route.entryId;
+        this._scannerView = route.view === "scannerUsers" ? "users" : "page";
+        this._openPage();
+      } else {
+        this._mode = "storage";
+        this._tab = route.view === "maintenance" ? "maintenance" : "users";
+        if (route.entryId) this._navigate("/maintenance", { replace: true });
+      }
+    }
     await this._subscribe();
     await this._load({ refresh: true });
   }
@@ -819,7 +1042,7 @@ class EkeyPanel extends HTMLElement {
     const style = document.createElement("style");
     style.textContent = STYLE;
     const body = document.createElement("div");
-    body.className = "wrap";
+    body.className = "shell";
     /* A sibling of `body`, not a child: _render() replaces body.innerHTML wholesale
        and a live region that gets replaced is never announced. */
     const live = document.createElement("div");
@@ -844,24 +1067,38 @@ class EkeyPanel extends HTMLElement {
 
   _render() {
     if (!this._body) return;
-    const parts = [this._renderHead()];
+    const parts = [];
 
     const scanner = this._scanners.find((s) => s.entry_id === this._entryId);
     let modal = "";
+    let fab = "";
     if (!this._scanners.length) {
-      parts.push(`<div class="card"><p class="empty">No ekey scanner is configured yet.
-        Add one under Settings → Devices &amp; services.</p></div>`);
+      parts.push(`<div class="card"><p class="empty">${this._ready
+        ? `No ekey scanner is configured yet. Add one under
+           <a class="textlink" href="/config/integrations/dashboard"
+              data-nav-away="/config/integrations/dashboard">Settings → Devices &amp; services</a>.`
+        : "Loading…"}</p></div>`);
     } else if (this._mode === "storage") {
       /* Before the not-loaded and no-app-layer branches on purpose: those describe
          the last-selected SCANNER, and letting either of them win would replace the
          database view with a card about something else entirely. */
       if (this._storage) {
-        parts.push(this._renderStorageTools());
-        parts.push(this._renderStorageUsers());
-        parts.push(this._renderStorageExtras());
+        if (this._tab === "maintenance") {
+          parts.push(this._renderScannersCard());
+          parts.push(this._renderStorageTools());
+          parts.push(this._renderStorageExtras());
+          parts.push(this._renderCleanCard());
+          parts.push(this._renderFooter());
+        } else {
+          parts.push(this._renderStorageUsers());
+        }
       } else if (this._loading) {
         parts.push('<div class="card"><p class="empty">Reading the database…</p></div>');
       }
+      /* The Users tab's one main action, where Home Assistant's own list pages keep
+         theirs. Shown while the database is still being read, too: enrolling does not
+         need the list on screen. */
+      if (this._tab === "users") fab = this._renderFab();
       modal = this._renderStorageModal();
     } else if (this._pageShown()) {
       /* Before the not-loaded branch: a backend Home Assistant failed to load is often
@@ -874,7 +1111,7 @@ class EkeyPanel extends HTMLElement {
          on this page. */
       parts.push(`<div class="card"><p class="empty">This scanner is not loaded — it may be
         starting up or unreachable. Check its address, token and serial port under
-        Settings → Devices &amp; services → ekey module App → <b>Configure</b>.</p></div>`);
+        Settings → Devices &amp; services → ekey module → <b>Configure</b>.</p></div>`);
     } else if (this._data && this._data.app_api === false) {
       parts.push(this._renderNoAppApi(scanner));
     } else if (this._data) {
@@ -892,14 +1129,17 @@ class EkeyPanel extends HTMLElement {
     if (!modal) modal = this._renderJob();
 
     /* The modal carries its own copy of the message, so showing it here as well would
-       print the same sentence twice, one of them behind the overlay. */
-    parts.push(modal ? "" : this._renderMessage());
-    /* Last, so the overlay paints over the page rather than relying on z-index alone
-       to beat a card that comes after it. */
-    parts.push(modal);
-    this._body.className = "wrap";   // the same in both modes — see the note in STYLE
+       print the same sentence twice, one of them behind the overlay. On the page it goes
+       FIRST, under the top bar, where it is seen — not after a long list of users. */
+    const message = modal ? "" : this._renderMessage();
+    const page = this._pageShown();
+    this._body.className = "shell";   // the same everywhere — see the note in STYLE
     this._snapshotForm();
-    this._body.innerHTML = parts.join("");
+    /* The overlay last, so it paints over the page rather than relying on z-index alone
+       to beat a card that comes after it. */
+    this._body.innerHTML = this._renderToolbar() +
+      `<div class="content${page ? " page" : ""}">${message}${parts.join("")}</div>` +
+      fab + modal;
     this._wire();
     this._restoreForm();
     this._focusDialog();
@@ -959,68 +1199,98 @@ class EkeyPanel extends HTMLElement {
     }
   }
 
-  _renderHead() {
-    const storage = this._mode === "storage";
-    const busy = this._jobRunning();
-    /* Shown from ONE scanner upwards now, not two. The list is scanners + the
-       database, so it always has at least two entries — and a single-scanner
-       install is precisely the one that most needs the database, since that
-       scanner is then the only copy of everyone's fingerprints. */
-    const picker = this._scanners.length >= 1
-      ? `<div style="min-width:220px">
-           <label for="scanner">Scanner or storage</label>
-           <select id="scanner"${busy ? " disabled" : ""}>
-             <optgroup label="Scanners">${this._scanners.map((s) => `
-               <option value="${esc(s.entry_id)}"${
-                 !storage && s.entry_id === this._entryId ? " selected" : ""}>
-                 ${safe(s.title)}${s.loaded ? "" : " (not loaded)"}
-               </option>`).join("")}
-             </optgroup>
-             <optgroup label="Home Assistant">
-               <option value="${STORAGE_ID}"${storage ? " selected" : ""}>Fingerprint storage</option>
-             </optgroup>
-           </select>
-         </div>`
+  /* A link that navigates inside the panel. A real href, so middle-click and "open in a
+     new tab" work as on any Home Assistant page; a plain click is caught in _wire. */
+  _navLink(path, cls, inner, extra = "") {
+    return `<a class="${cls}" href="${esc(this._prefix() + path)}" data-nav="${esc(path)}"${extra}>${inner}</a>`;
+  }
+
+  _renderTabs(tabs) {
+    return `<nav class="tabs" role="tablist">${tabs.map((t) => this._navLink(
+      t.path, `tab${t.active ? " active" : ""}`, esc(t.label),
+      ` role="tab" aria-selected="${t.active}"${t.active ? ' aria-current="page"' : ""}`)).join("")}</nav>`;
+  }
+
+  /* The top bar, shaped like a dashboard's: ☰ (only when the sidebar is hidden), the
+     title, the tabs, and icon actions on the right. A scanner is a subpage: a back arrow
+     instead of ☰, and that scanner's name as the title — which is what now says which
+     side you are looking at, where a heading, a banner and a tint used to. */
+  _renderToolbar() {
+    const hass = this._hass || {};
+    const menu = this._narrow || hass.dockedSidebar === "always_hidden"
+      ? `<button class="icon" id="tb-menu" title="Menu" aria-label="Menu">${icon("menu")}</button>`
       : "";
-    /* Which build is actually loaded. The integration is installed by copying files
-       onto a Home Assistant host, so a stale copy behaves exactly like a fix that was
-       never made — this makes the difference visible without opening devtools. */
-    const version = (this.panel && this.panel.config && this.panel.config.version) || "";
-    /* The title is the first of four signals that say which side you are looking at
-       — the others are the tag, the banner card, and the tint on every card. A page
-       that looks the same in both modes is this feature's main usability risk. */
-    const scanner = this._scanners.find((s) => s.entry_id === this._entryId) || {};
-    /* Scanner mode has two faces: the scanner's own page, and Home Assistant's side
-       of it (users linked to persons). One button switches, and says where it goes. */
-    const toggle = storage && this._scanners.length
-      ? `<div class="bar" style="margin-top:8px"><button class="ghost" id="storage-back"${
-          busy ? " disabled" : ""}>Back to the scanner page</button></div>`
-      : this._scanners.length
-      ? `<div class="bar" style="margin-top:8px"><button class="ghost" id="view-toggle"${
-          busy ? " disabled" : ""}>${this._scannerView === "page"
-          ? "Users &amp; persons in Home Assistant" : "Back to the scanner page"}</button></div>`
+
+    if (this._scanners.length && this._mode === "scanner") {
+      const scanner = this._scanners.find((s) => s.entry_id === this._entryId) || {};
+      const base = `/scanner/${encodeURIComponent(scanner.entry_id || "")}`;
+      const tabs = this._renderTabs([
+        { path: base, label: "Scanner page", active: this._scannerView === "page" },
+        { path: `${base}/users`, label: "Users & persons", active: this._scannerView === "users" },
+      ]);
+      const page = this._page && this._page.entryId === this._entryId ? this._page : null;
+      /* Kept even over a working frame: a certificate the browser does not trust fails
+         INSIDE the frame, where this panel cannot see it — a tab of its own is where the
+         browser lets you inspect and accept it. */
+      const external = this._scannerView === "page" && page && page.external
+        ? `<a class="icon" id="tb-external" href="${esc(page.external)}" target="_blank"
+             rel="noopener noreferrer" title="Open in a new tab" aria-label="Open in a new tab"
+             >${icon("openNew")}</a>`
+        : "";
+      return `<header class="toolbar">
+          <div class="tb-row lead">
+            ${this._navLink("/maintenance", "icon", icon("back"),
+              ' id="tb-back" title="Back to Maintenance" aria-label="Back to Maintenance"')}
+            <div class="tb-title" title="${safe(scanner.title || "")}">${
+              safe(scanner.title || "ekey scanner")}</div>
+            ${tabs}
+            <div class="tb-spacer"></div>
+            ${external}
+          </div>
+          <div class="tabs-row">${tabs}</div>
+        </header>`;
+    }
+
+    const title = (this.panel && this.panel.title) || "ekey";
+    const tabs = this._scanners.length
+      ? this._renderTabs([
+          { path: "/users", label: "Users", active: this._tab !== "maintenance" },
+          { path: "/maintenance", label: "Maintenance", active: this._tab === "maintenance" },
+        ])
       : "";
-    const count = this._scanners.length;
-    const heading = storage
-      ? `<h1>Fingerprint storage</h1>
-         <p class="sub">Home Assistant's own copy of every fingerprint template — the database,
-           not a scanner. Nothing here opens a door by itself; the chips on each finger show what
-           your ${count} scanner${count === 1 ? "" : "s"} actually hold.</p>`
-      : this._scannerView === "page"
-      ? `<h1>${safe(scanner.title || "ekey scanner")}</h1>
-         <p class="sub">The scanner's own pages — access log, users, actions and settings —
-           opened here and already signed in.</p>`
-      : `<h1>ekey users &amp; fingerprints</h1>
-         <p class="sub">Managed on the scanner itself — Home Assistant is the front-end.
-           Recognitions keep working when Home Assistant is down.</p>`;
-    return `<div class="head">
-        <div>
-          ${heading}
-          ${version ? `<p class="sub muted">Integration ${esc(version)}</p>` : ""}
-          ${toggle}
+    /* Refresh means "go and ask the scanners" — see _refresh. Disabled, not hidden,
+       while it runs, so the bar does not jump. */
+    const busy = this._jobRunning() || this._refreshing;
+    const refresh = this._scanners.length && this._mode === "storage"
+      ? `<button class="icon" id="storage-refresh"${busy ? " disabled" : ""}
+           title="${this._refreshing ? "Asking the scanners…" : "Refresh — ask the scanners"}"
+           aria-label="${this._refreshing ? "Asking the scanners…" : "Refresh"}">${icon("refresh")}</button>`
+      : "";
+    return `<header class="toolbar">
+        <div class="tb-row${menu ? " lead" : ""}">
+          ${menu}
+          <div class="tb-title">${safe(title)}</div>
+          ${tabs}
+          <div class="tb-spacer"></div>
+          ${refresh}
         </div>
-        ${picker}
-      </div>`;
+        ${tabs ? `<div class="tabs-row">${tabs}</div>` : ""}
+      </header>`;
+  }
+
+  _renderFab() {
+    const busy = this._jobRunning();
+    return `<button class="fab" id="storage-enroll"${busy ? " disabled" : ""}
+        title="Enroll a fingerprint on one scanner and copy it to the others"
+        >${icon("plus")}<span>Enroll fingerprint</span></button>`;
+  }
+
+  /* Which build is actually loaded. The integration is installed by copying files onto
+     a Home Assistant host, so a stale copy behaves exactly like a fix that was never
+     made — this makes the difference visible without opening devtools. */
+  _renderFooter() {
+    const version = (this.panel && this.panel.config && this.panel.config.version) || "";
+    return version ? `<p class="foot">ekey module integration ${esc(version)}</p>` : "";
   }
 
   _jobRunning() {
@@ -1127,9 +1397,7 @@ class EkeyPanel extends HTMLElement {
               ? "Copy this scanner's fingerprints into Home Assistant's database"
               : "This scanner's fingerprint list could not be read just now, so there is nothing to copy."}"
             >Sync to storage…</button>
-          <button class="sm ghost" id="goto-storage">Open fingerprint storage</button>
-          ${users.length ? `<button class="sm ghost" data-fold-all="open">&#9660; Show all</button>
-          <button class="sm ghost" data-fold-all="close">&#9650; Hide all</button>` : ""}
+          ${users.length ? `<span class="tb-spacer"></span>${this._foldAllButtons()}` : ""}
         </div>
         ${users.length ? "" : '<p class="hint">No users yet — add one above, then enroll a finger.</p>'}
         <p class="hint">The database keeps a copy of each template, so this scanner can be
@@ -1207,7 +1475,7 @@ class EkeyPanel extends HTMLElement {
   /* No "Scanner connection" card here any more: which serial port the scanner is wired
      to is a connection setting and lives in the config entry's Configure dialog, beside
      the host and token that reach the same backend — Settings → Devices & services →
-     ekey module App → Configure. This page is about users and their fingers. */
+     ekey module → Configure. This page is about users and their fingers. */
 
   // ------------------------------------------------------------ storage view
 
@@ -1226,38 +1494,88 @@ class EkeyPanel extends HTMLElement {
     /* The outcome of the last job, where it can be read and ignored. It used to be
        re-opened as a modal on every reload — see _loadStorage. */
     const last = s.job && s.job.done && s.job.message && !this._job ? s.job : null;
-    /* The card in the "Add user" slot of the scanner page: the whole-database actions.
-       Enroll, Refresh and Sync sit in the users card's bar, where the scanner page has them. */
+    /* Maintenance: everything that acts on the database as a whole. Backup is the one
+       filled button — it is the thing to do before any of the others. */
     return `<div class="card">
-        <h2>Storage tools</h2>
-        <p class="hint" style="margin-top:0">${s.record_count} fingerprint(s) for ${s.user_count}
+        <h2>Fingerprint database</h2>
+        <p class="hint" style="margin-top:0">Home Assistant's own copy of every fingerprint
+          template, so any scanner can be repaired or replaced without enrolling again.</p>
+        <p class="hint">${s.record_count} fingerprint(s) for ${s.user_count}
           user(s), ${humanBytes(s.bytes)}. Last change ${esc(changed)}.
           Scanners checked ${esc(checked)}.</p>
         ${last ? `<p class="hint">Last job: ${safe(last.message)}</p>` : ""}
         <div class="bar">
           <button id="storage-backup"${busy ? " disabled" : ""}>Create backup…</button>
           <button class="ghost" id="storage-restore"${busy ? " disabled" : ""}>Restore backup…</button>
-          <button class="danger" id="storage-clean"${busy || !s.record_count ? " disabled" : ""}>Clean storage…</button>
+          <button class="ghost" id="storage-sync"${busy ? " disabled" : ""}
+            title="Copy every fingerprint a scanner holds into the database"
+            >Sync from a scanner…</button>
         </div>
       </div>`;
   }
 
-  /* The users card's button bar — the scanner page's "Enroll fingerprint… / Refresh /
-     Sync to storage… / Open fingerprint storage" row, mirrored. */
-  _renderStorageBar(drift) {
-    const busy = this._jobRunning();
-    const users = (this._storage.users || []).length;
-    return `<div class="bar">
-        <button id="storage-enroll"${busy ? " disabled" : ""}>Enroll fingerprint…</button>
-        <button class="ghost" id="storage-refresh"${
-          busy || this._refreshing ? " disabled" : ""}>${
-          this._refreshing ? "Asking the scanners…" : "Refresh"}</button>
-        <button class="ghost" id="storage-sync"${busy ? " disabled" : ""}>Sync from a scanner…</button>
-        ${drift ? `<button class="ghost" id="storage-push"${busy ? " disabled" : ""}
-          >Push ${drift} missing fingerprint(s)…</button>` : ""}
-        ${users ? `<button class="sm ghost" data-fold-all="open">&#9660; Show all</button>
-        <button class="sm ghost" data-fold-all="close">&#9650; Hide all</button>` : ""}
+  /* Every configured scanner, with what it holds and the two ways into it: its own page
+     and Home Assistant's side of it. This is what the "Scanner or storage" dropdown
+     used to list, with the status the dropdown had no room for. */
+  _renderScannersCard() {
+    const rows = this._scanners.map((scanner) => {
+      const read = ((this._storage && this._storage.scanners) || [])
+        .find((s) => s.entry_id === scanner.entry_id) || {};
+      const state = !scanner.loaded
+        ? this._chip("unknown", "", "not loaded")
+        : read.list_known
+          ? this._chip("ok", "", `${read.on_scanner_count} fingerprint(s) on the scanner`)
+          : this._chip("unknown", "", "its fingerprint list could not be read");
+      const status = !scanner.loaded
+        ? "Not loaded — starting up or unreachable"
+        : read.list_known
+          ? `${read.on_scanner_count} fingerprint(s) on the scanner`
+          : "Fingerprint list could not be read";
+      const base = `/scanner/${encodeURIComponent(scanner.entry_id)}`;
+      return `<div class="line">
+          <div class="grow">
+            <div class="title">${safe(scanner.title)}</div>
+            <div class="stat">${esc(status)}</div>
+          </div>
+          <div class="chips">${state}</div>
+          <div class="bar" style="margin:0">
+            ${this._navLink(`${base}/users`, "btnlink ghost", "Users &amp; persons")}
+            ${this._navLink(base, "btnlink ghost", `Open scanner page`)}
+          </div>
+        </div>`;
+    }).join("");
+    return `<div class="card">
+        <div class="card-head"><h2>Scanners</h2>
+          <a class="textlink" href="/config/integrations/integration/ekey_ha_app"
+             data-nav-away="/config/integrations/integration/ekey_ha_app"
+             style="margin-right:8px">Settings</a></div>
+        ${rows}
       </div>`;
+  }
+
+  /* Destructive, so on its own and last — but as a text button: the red, filled one is
+     inside the dialog, at the moment the word DELETE has been typed. */
+  _renderCleanCard() {
+    const s = this._storage;
+    const busy = this._jobRunning();
+    return `<div class="card">
+        <h2>Clean storage</h2>
+        <p class="hint" style="margin-top:0">Deletes Home Assistant's copy of every fingerprint.
+          The scanners are not touched, but without this copy a scanner can no longer be repaired
+          or replaced. Create a backup first.</p>
+        <div class="bar">
+          <button class="ghost danger" id="storage-clean"${busy || !s.record_count ? " disabled" : ""}
+            >Clean storage…</button>
+        </div>
+      </div>`;
+  }
+
+  /* Unfold / fold every user in the card — icon buttons in the card's header. */
+  _foldAllButtons() {
+    return `<button class="icon" data-fold-all="open" title="Show all fingers"
+        aria-label="Show all fingers">${icon("unfoldMore")}</button>
+      <button class="icon" data-fold-all="close" title="Hide all fingers"
+        aria-label="Hide all fingers">${icon("unfoldLess")}</button>`;
   }
 
   /* Where a fingerprint stands on one scanner. Five states, and the order of these
@@ -1279,8 +1597,13 @@ class EkeyPanel extends HTMLElement {
 
   _chip(state, name, title) {
     const words = { ok: "ok", missing: "missing", extra: "extra", unknown: "?", blocked: "n/a" };
+    /* Entry titles all read "ekey Scanner (<address>)", so a chip clipped to a few
+       characters said "ekey Scann…" on every column. The address is the part that tells
+       them apart; the full title stays in the tooltip and the aria-label. */
+    const short = /^ekey Scanner \((.+)\)$/.exec(String(name || ""));
+    const label = short ? short[1] : name;
     return `<span class="chip ${state}" title="${safe(title)}" aria-label="${safe(title)}">
-        ${name ? `<span class="chip-n">${safe(name, 40)}</span>` : ""}
+        ${name ? `<span class="chip-n">${safe(label, 40)}</span>` : ""}
         <span class="chip-s">${words[state]}</span>
       </span>`;
   }
@@ -1346,10 +1669,12 @@ class EkeyPanel extends HTMLElement {
     if (!s.users.length) {
       return `<div class="card">
           <h2>Users &amp; fingerprints</h2>
-          ${this._renderStorageBar(0)}
-          <p class="empty">The database is empty. Use <b>Sync from a scanner…</b> to copy the
+          <p class="empty">The database is empty. <b>Sync from a scanner…</b> copies the
             fingerprints your scanners already hold into Home Assistant — nothing is written to
             any scanner and nobody has to present a finger.</p>
+          <div class="bar">
+            <button id="storage-sync"${busy ? " disabled" : ""}>Sync from a scanner…</button>
+          </div>
         </div>`;
     }
 
@@ -1381,9 +1706,11 @@ class EkeyPanel extends HTMLElement {
                 ? `<button class="sm ghost" data-push="${esc(finger.apid)}"${busy ? " disabled" : ""}
                      >Push to ${chips.missing} scanner${chips.missing === 1 ? "" : "s"}…</button>`
                 : ""}
-              <button class="sm ghost danger" data-purge="${esc(finger.apid)}"
+              <button class="icon danger ic-sm" data-purge="${esc(finger.apid)}"
                       data-purge-label="${safe(user.username)} · finger ${esc(finger.finger)}"
-                      ${busy ? " disabled" : ""}>Delete everywhere…</button>
+                      title="Delete this fingerprint everywhere…"
+                      aria-label="Delete ${safe(user.username)} finger ${esc(finger.finger)} everywhere…"
+                      ${busy ? " disabled" : ""}>${icon("delete")}</button>
             </div>
           </div>`;
       }).join("");
@@ -1402,37 +1729,45 @@ class EkeyPanel extends HTMLElement {
                   : '<div class="person muted">not linked to a Home Assistant person</div>'}
               </div>
             </div>
-            <div><button class="sm ghost" data-purge-user="${esc(user.key)}"
+            <div><button class="icon danger ic-sm" data-purge-user="${esc(user.key)}"
                     data-purge-user-label="${safe(user.username)}"${busy ? " disabled" : ""}
-                    >Delete user everywhere…</button></div>
+                    title="Delete user everywhere…"
+                    aria-label="Delete ${safe(user.username)} everywhere…">${icon("delete")}</button></div>
           </div>
           <div class="fingers"${open ? "" : " hidden"}>${fingers}</div>
         </div>`;
     }).join("");
 
+    /* One alert above the list, and only the one that matters most. Unreadable scanners
+       come first: while a column is "?", the drift count beside it is not a fact. */
     const unknown = (s.scanners || []).filter((x) => x.loaded && !x.list_known);
     const extras = (s.extras || []).length;
     let summary;
     if (unknown.length) {
-      summary = `<p class="msg show warn">${unknown.map((x) => `“${safe(x.title)}”`).join(", ")}
+      summary = `<div class="msg show warn">${unknown.map((x) => `“${safe(x.title)}”`).join(", ")}
         could not be read, so ${unknown.length === 1 ? "its column shows" : "their columns show"}
         “?”. Nothing is assumed about ${unknown.length === 1 ? "it" : "them"}: a fingerprint may
-        or may not be there.</p>`;
+        or may not be there.</div>`;
     } else if (drift || extras) {
-      summary = `<p class="msg show warn">${drift} fingerprint(s) are in the database but not on
-        every scanner${extras ? `, and ${extras} are on a scanner but not in the database` : ""}.
-        <b>Nothing is copied automatically</b> — use the buttons.</p>`;
+      const said = [
+        drift ? `${drift} fingerprint(s) are in the database but not on every scanner` : "",
+        extras ? `${extras} fingerprint(s) are on a scanner but not in the database` : "",
+      ].filter(Boolean).join(", and ");
+      summary = `<div class="msg show warn">${said}. Nothing is copied automatically.
+        <div class="bar">
+          ${drift ? `<button class="sm" id="storage-push"${busy ? " disabled" : ""}
+            >Push ${drift} missing fingerprint(s)…</button>` : ""}
+          ${extras ? this._navLink("/maintenance", "btnlink ghost", "Review in Maintenance") : ""}
+        </div>
+      </div>`;
     } else {
-      summary = `<p class="msg show ok">Every fingerprint in the database is on all
-        ${(s.scanners || []).length} scanner(s).</p>`;
+      summary = `<div class="msg show ok">Every fingerprint in the database is on all
+        ${(s.scanners || []).length} scanner(s).</div>`;
     }
 
-    return `<div class="card">
-        <h2>Users &amp; fingerprints</h2>
-        ${this._renderStorageBar(drift)}
-        <p class="hint">The database keeps a copy of each template, so any scanner can be
-          repaired or replaced without asking anyone to enroll again.</p>
-        ${summary}
+    return `${summary}
+      <div class="card">
+        <div class="card-head"><h2>Users &amp; fingerprints</h2>${this._foldAllButtons()}</div>
         ${rows}
         ${this._renderLegend()}
       </div>`;
@@ -1565,16 +1900,17 @@ class EkeyPanel extends HTMLElement {
     return this._renderDialog(`
       <p class="hint" style="margin-top:0">Every fingerprint that scanner holds is read and stored
         in Home Assistant. Nothing is written to the scanner and nobody presents a finger. A
-        record the database already has is refreshed, not duplicated.</p>
+        fingerprint the database already holds with the same user, finger and APID is skipped,
+        not copied again.</p>
       <label for="sf-scanner">Scanner</label>
       <select id="sf-scanner"${busy ? " disabled" : ""}>${options}</select>
       <p class="hint">${count === null
         ? "That scanner's list could not be read, so the number is not known yet."
-        : `Reading one fingerprint takes a few seconds, so ${count} will take roughly
+        : `Reading one fingerprint takes a few seconds, so ${count} will take at most
            ${seconds} minute(s). You can stop part-way; whatever has been copied is kept.`}</p>
       <div class="bar">
         <button id="sf-go"${busy ? " disabled" : ""}>${busy ? "Starting…"
-          : count === null ? "Copy all fingerprints" : `Copy ${count} fingerprint(s)`}</button>
+          : count === null ? "Copy all fingerprints" : `Copy up to ${count} fingerprint(s)`}</button>
         <button class="ghost" id="sf-cancel"${busy ? " disabled" : ""}>Cancel</button>
       </div>`, { title: "Copy fingerprints from a scanner into the database" });
   }
@@ -1726,19 +2062,26 @@ class EkeyPanel extends HTMLElement {
             : "unassigned on this scanner"}
             <div class="apid">${esc(shortApid(item.apid))}</div>
           </div>
-          <div class="chips">${item.in_database
-            ? this._chip("ok", "", "already in the database — its template will be refreshed")
-            : this._chip("extra", "", "not in the database yet")}</div>
+          <div class="chips">${item.unchanged
+            ? this._chip("ok", "", "already in the database with the same user and finger — skipped")
+            : item.in_database
+              ? this._chip("extra", "", "in the database under another user or finger — will be updated")
+              : this._chip("extra", "", "not in the database yet")}</div>
         </div>`).join("");
 
+    const unchanged = preview.unchanged_count || 0;
+    const toCopy = preview.items.length - unchanged;
     return this._renderDialog(`
       <p class="hint" style="margin-top:0">These are the fingerprints this scanner holds. Continue
-        copies each one into Home Assistant's database. The scanner is not changed.</p>
+        copies each one the database does not already have into Home Assistant's database. The
+        scanner is not changed.</p>
       ${rows}
       <p class="hint">${preview.items.length} fingerprint(s): ${preview.new_count} new,
-        ${preview.known_count} already stored (their templates will be refreshed).</p>
+        ${preview.known_count} stored under another user or finger (will be updated),
+        ${unchanged} already stored unchanged (skipped).</p>
       <div class="bar">
-        <button id="st-go"${dialog.busy ? " disabled" : ""}>${dialog.busy ? "Starting…" : "Continue"}</button>
+        <button id="st-go"${dialog.busy || !toCopy ? " disabled" : ""}>${dialog.busy ? "Starting…"
+          : toCopy ? `Copy ${toCopy}` : "Nothing to copy"}</button>
         <button class="ghost" id="st-cancel"${dialog.busy ? " disabled" : ""}>Cancel</button>
       </div>`, { title });
   }
@@ -2060,18 +2403,27 @@ class EkeyPanel extends HTMLElement {
       if (node) node.addEventListener(event, handler);
     };
 
-    on("scanner", "change", (ev) => this._selectMode(ev.target.value));
-    on("view-toggle", "click", () => {
-      this._scannerView = this._scannerView === "page" ? "users" : "page";
-      this._render();
-    });
+    // ---- top bar and navigation ---------------------------------------------
+    /* What Home Assistant's own ☰ button sends: the sidebar listens for it on the way up. */
+    on("tb-menu", "click", () => this.dispatchEvent(
+      new Event("hass-toggle-menu", { bubbles: true, composed: true })));
+    /* Links keep their href for middle-click and "open in new tab"; a plain left click
+       navigates in place, as every link inside Home Assistant does. */
+    const plain = (ev) => !(ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey);
+    root.querySelectorAll("[data-nav]").forEach((el) =>
+      el.addEventListener("click", (ev) => {
+        if (!plain(ev)) return;
+        ev.preventDefault();
+        this._navigate(el.getAttribute("data-nav"));
+      }));
+    root.querySelectorAll("[data-nav-away]").forEach((el) =>
+      el.addEventListener("click", (ev) => {
+        if (!plain(ev)) return;
+        ev.preventDefault();
+        this._navigateAway(el.getAttribute("data-nav-away"));
+      }));
 
     // ---- storage view -------------------------------------------------------
-    on("goto-storage", "click", () => this._selectMode(STORAGE_ID));
-    on("storage-back", "click", () => {
-      this._scannerView = "page";
-      this._selectMode(this._entryId || (this._scanners[0] || {}).entry_id);
-    });
     on("sync-to-storage", "click", () => this._openSyncTo());
     on("storage-sync", "click", () => this._openSyncFrom());
     on("storage-backup", "click", () => this._openDialog({ kind: "backup", encrypt: true }));
@@ -2856,8 +3208,9 @@ class EkeyPanel extends HTMLElement {
    module has no exports by design — it is loaded for its side effect of defining
    the element — and these four are worth covering directly: a base64 bug would not
    show up as an error, it would show up as a backup file that cannot be restored
-   six months from now. */
-EkeyPanel.helpers = { bytesToB64, b64ToBytes, clip, humanBytes };
+   six months from now. parseRoute is here because a URL that maps to the wrong view
+   renders perfectly well — just somewhere else. */
+EkeyPanel.helpers = { bytesToB64, b64ToBytes, clip, humanBytes, parseRoute };
 
 if (!customElements.get("ekey-panel")) {
   customElements.define("ekey-panel", EkeyPanel);

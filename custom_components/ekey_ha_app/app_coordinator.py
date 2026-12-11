@@ -19,6 +19,7 @@ able to see and fix — so they are computed here once rather than in each consu
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import timedelta
@@ -29,7 +30,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import EkeyApiError, EkeyAppClient, EkeyAuthError, EkeyNotFoundError
-from .capabilities import SOURCE_ABSENT, Capabilities, async_detect
+from .capabilities import SOURCE_ABSENT, SOURCE_UNAVAILABLE, Capabilities, async_detect
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +40,11 @@ _LOGGER = logging.getLogger(__name__)
 # is only a backstop for the last case — someone editing users in the device's web
 # UI while a panel is open. Five minutes is cheap: it is one small file read.
 UPDATE_INTERVAL = timedelta(minutes=5)
+
+# Seconds between the checks async_refresh_after_external_enroll makes, about 10 s in
+# all. The add-on's page asks the scanner after 1.5, 2.5 and 4 s whether the template
+# was stored, then writes the user document; this covers that with some margin.
+EXTERNAL_ENROLL_CHECKS: tuple[float, ...] = (3.0, 3.0, 4.0)
 
 
 class EkeyAppCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -64,7 +70,13 @@ class EkeyAppCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Read capabilities once, then users and the sensor's APID list."""
-        if self.capabilities is None:
+        # "Unavailable" means the backend did not answer at that moment (off, rebooting,
+        # not yet on the network when Home Assistant started). It is not a property of
+        # the backend, so it is never kept: asked again on every cycle, and so on a
+        # panel refresh, until a real answer arrives. Kept, it left "User management
+        # is not available for this scanner" on the panel until Home Assistant restarted,
+        # although the scanner had been back for hours.
+        if self.capabilities is None or self.capabilities.source == SOURCE_UNAVAILABLE:
             try:
                 self.capabilities = await async_detect(self.client)
             except EkeyAuthError as err:
@@ -163,6 +175,40 @@ class EkeyAppCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         the next poll, minutes later, which is exactly long enough to look broken.
         """
         await self.async_refresh()
+
+    async def async_refresh_after_external_enroll(
+        self, apid: str, delays: tuple[float, ...] = EXTERNAL_ENROLL_CHECKS
+    ) -> bool:
+        """Refresh once the backend has recorded an enrollment Home Assistant did not run.
+
+        An enrollment started on the add-on's (or the device's) own page ends on the
+        scanner first; the page then checks that the template was stored and only
+        after that writes it into the user document, a few seconds later. Refreshing
+        at the scanner's "finished" would read the document before that write, so
+        this waits until some user holds the APID, reading the document over HTTP
+        (cheap, no RS-485), and then refreshes once. It refreshes even if the APID
+        never shows up — the page was closed, or nobody assigned it — because the
+        scanner's list changed either way and the fingerprint is then "unassigned".
+
+        Returns whether the APID was seen assigned.
+        """
+        assigned = False
+        for delay in delays:
+            await asyncio.sleep(delay)
+            try:
+                users = await self.client.async_get_users()
+            except EkeyApiError as err:
+                _LOGGER.debug("Reading users after an external enrollment failed: %s", err)
+                continue
+            if any(
+                isinstance(finger, dict) and finger.get("apid") == apid
+                for user in users
+                for finger in (user.get("fingers") or [])
+            ):
+                assigned = True
+                break
+        await self.async_refresh_now()
+        return assigned
 
     async def async_invalidate_capabilities(self) -> None:
         """Forget the cached capabilities, e.g. after the backend was upgraded."""

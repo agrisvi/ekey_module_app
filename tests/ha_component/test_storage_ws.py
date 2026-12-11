@@ -299,8 +299,27 @@ async def test_the_preview_separates_new_from_already_stored():
     await call(hass, ws_api.ws_storage_scanner_preview, conn, {"id": 1, "entry_id": "e1"})
 
     assert conn.result["new_count"] == 1
-    assert conn.result["known_count"] == 1
+    # A is stored as Master's finger 7 and the scanner says the same: skipped.
+    assert conn.result["known_count"] == 0
+    assert conn.result["unchanged_count"] == 1
     assert {i["apid"] for i in conn.result["items"]} == {REAL_APID_A, REAL_APID_B}
+
+
+async def test_the_preview_counts_a_stored_apid_under_another_finger_as_known():
+    hass, _, _, vault = build(
+        on_scanner=[REAL_APID_A],
+        users=[{"id": "u1", "username": "Master", "fingers": [
+            {"finger": 2, "apid": REAL_APID_A},
+        ]}],
+    )
+    await stock(vault)  # stored as finger 7
+    conn = Connection()
+
+    await call(hass, ws_api.ws_storage_scanner_preview, conn, {"id": 1, "entry_id": "e1"})
+
+    assert conn.result["known_count"] == 1
+    assert conn.result["unchanged_count"] == 0
+    assert conn.result["items"][0]["unchanged"] is False
 
 
 async def test_the_preview_of_an_unreadable_scanner_offers_nothing():

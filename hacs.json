@@ -1,5 +1,5 @@
 {
-  "name": "ekey module App",
+  "name": "ekey module",
   "render_readme": true,
   "homeassistant": "2024.7.0",
   "zip_release": false

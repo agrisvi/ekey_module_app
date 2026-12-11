@@ -273,6 +273,58 @@ async def test_sync_reports_a_bad_template_and_keeps_going():
     assert REAL_APID_A not in vault.data["records"]
 
 
+async def test_sync_skips_a_fingerprint_already_stored_for_the_same_user_and_finger():
+    """Same APID, same person, same finger: nothing to copy, so nothing is read."""
+    hass, session, _, vault = build(on_scanner=[REAL_APID_A, REAL_APID_B])
+    await stocked(hass, vault)
+    before = dict(vault.data["records"][REAL_APID_A])
+    session.add("GET", "/app/v1/users", body=USERS)
+    session.add("GET", GET_B, body=template_reply(TEMPLATE_B))
+    manager = VaultJobManager(hass)
+
+    await manager.async_sync_from_scanner("e1")
+    status = await run_to_completion(hass, manager)
+
+    assert status["total"] == 1, "the stored one is not part of the job"
+    assert status["counts"] == {"ok": 1, "skipped": 0, "failed": 0}
+    assert status["ok"] is True
+    assert "1 already in the database" in status["message"]
+    assert GET_A not in [c["path"] for c in session.calls]
+    assert vault.data["records"][REAL_APID_A] == before
+
+
+async def test_sync_with_everything_stored_copies_nothing():
+    hass, session, _, vault = build()
+    await stocked(hass, vault)
+    session.add("GET", "/app/v1/users", body=USERS)
+    manager = VaultJobManager(hass)
+
+    await manager.async_sync_from_scanner("e1", [REAL_APID_A])
+    status = await run_to_completion(hass, manager)
+
+    assert status["total"] == 0
+    assert status["ok"] is True
+    assert status["message"].startswith("Nothing to copy.")
+
+
+async def test_sync_still_copies_a_stored_apid_under_another_finger():
+    """A different owner or finger is a change the database has to take in."""
+    hass, session, _, vault = build()
+    await vault.async_put(
+        apid=REAL_APID_A, username="Master", finger=3,
+        template=parse_template_hex(TEMPLATE_A), dev_variant=10,
+    )
+    session.add("GET", "/app/v1/users", body=USERS)
+    session.add("GET", GET_A, body=template_reply(TEMPLATE_A))
+    manager = VaultJobManager(hass)
+
+    await manager.async_sync_from_scanner("e1", [REAL_APID_A])
+    status = await run_to_completion(hass, manager)
+
+    assert status["counts"]["ok"] == 1
+    assert vault.data["records"][REAL_APID_A]["finger"] == 7
+
+
 # ------------------------------------------------------------------------ push
 
 

@@ -7,7 +7,7 @@
         "description": "Connect Home Assistant to the scanner served by the {addon} add-on? The add-on supplied its API token, so there is nothing to paste. If the token is regenerated later, the add-on hands the new one over by itself."
       },
       "user": {
-        "title": "ekey module App",
+        "title": "ekey module",
         "description": "Choose how Home Assistant reaches the ekey backend.",
         "menu_options": {
           "local": "Local — ekey-ha-daemon on this host (HTTP)",

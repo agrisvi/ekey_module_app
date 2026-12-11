@@ -604,6 +604,29 @@ class VaultJobManager:
                 if isinstance(finger, dict) and finger.get("apid"):
                     owner[str(finger["apid"]).lower()] = (user, finger.get("finger"))
 
+        # A fingerprint the database already holds under the same APID, person and
+        # finger is not read again: that is a few seconds of RS-485 per item to
+        # write back an identical record — "Copying 4 of 30" over a database that
+        # already had all 30. Taken out before the first item, so the count and the
+        # progress bar describe only what is actually copied.
+        unchanged = 0
+        todo: list[str] = []
+        for apid in apids:
+            user, finger = owner.get(apid, (None, None))
+            if vault_mod.already_stored(
+                self.vault.data,
+                apid,
+                (user or {}).get("username"),
+                finger,
+                (user or {}).get("ha_person"),
+            ):
+                unchanged += 1
+            else:
+                todo.append(apid)
+        apids = todo
+        job.total = len(apids)
+        self._emit(job)
+
         for apid in apids:
             if job.cancelling:
                 job.cancelled = True
@@ -650,13 +673,23 @@ class VaultJobManager:
             ))
 
         counts = job.counts
+        already = (
+            f" {unchanged} already in the database with the same user and finger "
+            "— left as they were."
+            if unchanged
+            else ""
+        )
         if job.cancelled:
             self._finish(
                 job,
-                f"Stopped — {counts['ok']} of {job.total} copied. Those are kept.",
+                f"Stopped — {counts['ok']} of {job.total} copied. Those are kept.{already}",
             )
+        elif not job.total and unchanged:
+            self._finish(job, f"Nothing to copy.{already}")
         else:
-            self._finish(job, f"Copied {counts['ok']} of {job.total} fingerprint(s).")
+            self._finish(
+                job, f"Copied {counts['ok']} of {job.total} fingerprint(s).{already}"
+            )
 
     # ------------------------------------------------------------------ push
 

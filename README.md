@@ -1,4 +1,4 @@
-# ekey module App
+# ekey module
 
 A **Home Assistant custom component** for the **ekey module fingerprint scanner**
 (OEM version): a sidebar panel for managing users and their fingerprints, plus
@@ -15,7 +15,7 @@ ekey module fingerprint scanner
 the backend — an add-on, a standalone daemon, or the ESP32 firmware
       │  HTTP REST + SSE  (default localhost:8080)
       ▼
-ekey module App  (this repo — HA custom component)
+ekey module integration  (this repo — HA custom component)
       │
       ▼
 ekey panel (sidebar) · 5 entities · 3 services · events · 3 blueprints
@@ -67,7 +67,7 @@ The same thing by hand, if the link cannot reach your instance:
 
 1. **HACS** → **⋮** (top right) → **Custom repositories**
 2. Repository `https://github.com/agrisvi/ekey_module_app`, type **Integration**
-3. **Add**, then find **ekey module App** in the list and **Download**
+3. **Add**, then find **ekey module** in the list and **Download**
 4. Restart Home Assistant
 
 HACS is not part of Home Assistant and has to be installed once first. If there is no
@@ -92,7 +92,7 @@ cp -r ekey_module_app-main/custom_components/ekey_ha_app /config/custom_componen
 ### Either way: restart, do not reload
 
 A custom integration is discovered only at Home Assistant **startup**. Reloading YAML
-or refreshing the page will not find it — and the symptom is that **ekey module App**
+or refreshing the page will not find it — and the symptom is that **ekey module**
 simply does not appear under **Add Integration**, which looks exactly like a failed
 download. Restart first, then go looking.
 
@@ -101,7 +101,7 @@ download. Restart first, then go looking.
 ## Configuration
 
 Go to **Settings** → **Devices & Services** → **Add Integration** and search for
-**ekey module App**. The first screen asks how Home Assistant reaches the backend,
+**ekey module**. The first screen asks how Home Assistant reaches the backend,
 and that choice decides what it asks next:
 
 | Choice | Use it for | Fields |
@@ -155,17 +155,28 @@ configure at all says so.
 
 ## The ekey panel — users and fingerprints
 
-A sidebar entry named **ekey** (admin only). Its **Scanner or storage** list picks what
-it shows.
+A sidebar entry named **ekey** (admin only) with two tabs:
+
+- **Users** (`/ekey/users`): the users of the [fingerprint database](#fingerprint-storage--the-central-database)
+  and their fingers on every scanner, one alert for what needs attention (with
+  **Push missing…** in it), and **Enroll fingerprint…** as a floating button.
+- **Maintenance** (`/ekey/maintenance`): every scanner with its status, the database tools
+  (**Create backup…**, **Restore backup…**, **Sync from a scanner…**), fingerprints to
+  adopt, **Clean storage…**, and the integration version.
+
+Every view has its own address, so the browser's Back button and bookmarks work. A
+scanner is a subpage with a back arrow: `/ekey/scanner/<entry_id>` shows its own page and
+`/ekey/scanner/<entry_id>/users` Home Assistant's side of it. Open them from the scanner's
+row in **Maintenance**.
 
 ### A scanner: its own pages
 
-Choosing a scanner opens **that scanner's own pages** — access log, users, actions,
-automations, settings — inside the panel, already signed in:
+**Open scanner page** (in Maintenance) shows **that scanner's own pages** — access log,
+users, actions, automations, settings — inside the panel, already signed in:
 
 | Backend | How it is shown | Sign-in |
 | --- | --- | --- |
-| ekey module Daemon **add-on** (`127.0.0.1`) | through Supervisor ingress | Home Assistant's own; no token involved. Replaces the add-on's "ekey daemon" sidebar entry |
+| ekey module Daemon **add-on** (`127.0.0.1`) | through Supervisor ingress | Home Assistant's own; no token involved. Replaces the add-on's "ekey admin" sidebar entry (called "ekey daemon" until 1.3.7) |
 | **ESP32 device** | by its address, e.g. `https://fp-sensor.local:8080/` | the entry's stored token |
 | **daemon on another machine** | by its address, e.g. `http://192.168.10.50:8080/` | the entry's stored token |
 
@@ -175,7 +186,7 @@ sign-in needs firmware/daemon 1.3.2; an older one shows its login form.
 
 When a page cannot be shown here, a card says why instead: the add-on is stopped; there
 is no Supervisor; Home Assistant is opened over HTTPS and the scanner speaks plain HTTP
-(the browser refuses to mix them — "Open in a new tab" still works); or a daemon at
+(the browser refuses to mix them — the **Open in a new tab** icon in the top bar still works); or a daemon at
 `127.0.0.1` that is **not** the add-on — `127.0.0.1` in a browser is the browser's own
 computer, so start that daemon with `-b 0.0.0.0` (plus `--require-token`) and give the
 entry the machine's network address. For a device whose self-signed certificate the
@@ -183,8 +194,8 @@ browser has not accepted yet, "Open in a new tab" is where to accept it.
 
 ### A scanner: users & persons in Home Assistant
 
-**Users & persons in Home Assistant**, next to the picker, switches to Home Assistant's
-side of the same scanner. It lists the users the *backend* holds, adds them, links each
+**Users & persons** (the second tab of a scanner's subpage, or the button on its row in
+Maintenance) shows Home Assistant's side of the same scanner. It lists the users the *backend* holds, adds them, links each
 to a Home Assistant person, enrols a finger with live progress from the sensor, finds
 fingerprints the sensor holds that belong to nobody, and deletes with the sensor's
 confirmation.
@@ -225,15 +236,10 @@ repair issue.
 
 ## Fingerprint storage — the central database
 
-The panel's scanner dropdown has one extra entry, **Fingerprint storage**, under a
-*Home Assistant* group. It is not a scanner: it is Home Assistant's own copy of every
-fingerprint *template*, and it exists because a template cannot be re-derived from
-anything. Replace a sensor or factory-reset one, and without a copy every person on it
-has to come back and present a finger again.
-
-The picker remembers what you last chose, per browser, so the page reopens where you
-left it instead of always on the first scanner. A remembered scanner that has since
-been removed is ignored.
+The panel's **Users** tab and the database tools in **Maintenance** work on Home
+Assistant's own copy of every fingerprint *template*. It is not a scanner, and it exists
+because a template cannot be re-derived from anything. Replace a sensor or factory-reset
+one, and without a copy every person on it has to come back and present a finger again.
 
 What makes a central copy possible is that **the APID lives inside the template blob,
 in plaintext** — so a template written to a second scanner keeps its identity. One
@@ -270,11 +276,11 @@ stand out; the collapsed names stay in the tooltip.
 | Action | Effect |
 | --- | --- |
 | **Enroll fingerprint…** | the finger is presented **once**, on the scanner you pick; the template is then stored and copied to every other scanner, so one finger has one identity fleet-wide |
-| **Delete everywhere…** (on a finger row) | deletes from every scanner, re-reads each one to confirm, unassigns it there — and drops the database record **last**, only if all confirmed |
+| **Delete this fingerprint everywhere…** (trash icon on a finger row) and **Delete user everywhere…** (on a user row) | deletes from every scanner, re-reads each one to confirm, unassigns it there — and drops the database record **last**, only if all confirmed |
 | **Sync from a scanner…** | reads that scanner's templates into the database. Writes nothing to it, and nobody presents a finger |
-| **Sync to storage…** (on a scanner's card) | the same thing, previewed first, from the scanner you are looking at |
+| **Sync to storage…** (on a scanner's Users & persons tab) | the same thing, previewed first, from the scanner you are looking at |
 | **Adopt into database** | pulls in one fingerprint the database was missing, keeping its APID |
-| **Push…** | writes stored templates to the scanners that lack them, *and* names the owner in each scanner's own user list, so that sensor keeps working — with the right person — when Home Assistant is down |
+| **Push missing…** (alert) and **Push to N scanners…** (on a finger) | writes stored templates to the scanners that lack them, *and* names the owner in each scanner's own user list, so that sensor keeps working — with the right person — when Home Assistant is down |
 | **Create backup…** | an encrypted file, downloaded to your computer |
 | **Restore backup…** | reads a file back. **Writes to no scanner**: afterwards the matrix shows what is missing where, and you choose what to push |
 | **Clean storage…** | deletes every record. Typed confirmation; the scanners are untouched |
@@ -483,7 +489,7 @@ counted as stored, a variant mismatch skipped rather than retried, the 24 kB use
 cap) and `test_storage_ws.py` (an unreadable scanner list reported as unknown, a restore
 that touches no scanner).
 
-CI runs hassfest validation, pytest on Python 3.13 (Home Assistant 2026.x needs it)
+CI runs hassfest validation, pytest on Python 3.14 (Home Assistant 2026.x needs it)
 and the panel render tests — see
 [`.github/workflows/ha-component.yml`](.github/workflows/ha-component.yml).
 
@@ -493,7 +499,7 @@ and the panel render tests — see
 
 - **[ekey module Daemon add-on](https://github.com/agrisvi/ekey_module_addon)** —
   the backend packaged for Home Assistant OS. Add that repository in
-  **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, install, point it at
+  **Settings → Apps** (**Add-ons** in older Home Assistant versions) **→ the store → ⋮ → Repositories**, install, point it at
   your RS485 converter, and this component talks to it on `localhost:8080`.
 - **The standalone daemon and the ESP32 firmware** — the same backend for a plain
   Linux host and for the scanner-side product. Both speak the identical

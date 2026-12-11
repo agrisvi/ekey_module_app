@@ -12,7 +12,7 @@ from homeassistant.helpers.storage import Store  # noqa: F401 — re-exported, s
 
 from . import person_map
 from .api import EkeyApiError
-from .const import DOMAIN, STORAGE_KEY, STORAGE_VERSION  # noqa: F401 — re-exported
+from .const import DOMAIN, EVENT_USERS_CHANGED, STORAGE_KEY, STORAGE_VERSION  # noqa: F401 — re-exported
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,12 +76,44 @@ async def _strip_apid_from_backend(hass: HomeAssistant, entry_id: str, apid: str
             user["fingers"] = fingers
         if touched:
             await client.async_put_users(users)
-            await coordinator.async_request_refresh()
     except EkeyApiError as err:
         _LOGGER.warning(
             "Deleted %s from the scanner but could not update the backend user list: %s",
             apid[:8], err,
         )
+
+
+async def _refresh_and_announce_users(hass: HomeAssistant, entry_id: str, reason: str) -> None:
+    """Refresh the app snapshot, then tell open panels to reload.
+
+    Write, refresh, then announce — the same order as ``ws_api._put_users``. The
+    panel reloads on ``ekey_users_changed`` and reads the app coordinator's cached
+    snapshot, so the refresh must be finished first, and it must be the immediate
+    one: ``async_request_refresh`` is debounced and could be put off by up to ten
+    seconds. Refreshed even when the user document was not written, because the
+    scanner's own list changed.
+    """
+    bucket = (hass.data.get(DOMAIN) or {}).get(entry_id) or {}
+    coordinator = bucket.get("app_coordinator")
+    if coordinator is None or not (getattr(coordinator, "data", None) or {}).get("app_api"):
+        return
+    await coordinator.async_refresh_now()
+    hass.bus.async_fire(EVENT_USERS_CHANGED, {"entry_id": entry_id, "reason": reason})
+
+
+def _device_config_entry_ids(device: dr.DeviceEntry | None) -> tuple[str, ...]:
+    """The config entries a device belongs to, on old and new Home Assistant.
+
+    Newer Home Assistant gives a device one ``config_entry_id`` and deprecates the
+    ``config_entries`` set, which stops working in 2027.10. Older releases, which
+    this integration still supports (hacs.json), only have the set.
+    """
+    if device is None:
+        return ()
+    single = getattr(device, "config_entry_id", None)
+    if single:
+        return (single,)
+    return tuple(device.config_entries)
 
 
 def _resolve_entry_id(hass: HomeAssistant, call: ServiceCall) -> str:
@@ -94,7 +126,7 @@ def _resolve_entry_id(hass: HomeAssistant, call: ServiceCall) -> str:
     dev_id = call.data.get(ATTR_SCANNER)
     if dev_id:
         device = dr.async_get(hass).async_get(dev_id)
-        for eid in (device.config_entries if device else ()):
+        for eid in _device_config_entry_ids(device):
             if eid in entries:
                 return eid
         raise HomeAssistantError(
@@ -243,6 +275,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
 
                     # And from the backend document, which is the source of truth.
                     await _strip_apid_from_backend(hass, entry_id, apid)
+                    await _refresh_and_announce_users(hass, entry_id, "fingerprint_deleted")
 
                     hass.bus.async_fire("ekey_ha_storage_updated")
 

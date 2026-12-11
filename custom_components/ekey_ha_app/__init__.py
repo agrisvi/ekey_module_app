@@ -37,6 +37,7 @@ from .const import (
     EVENT_ENROLLMENT_STATE,
     EVENT_FINGERPRINT_MATCHED,
     EVENT_FINGERPRINT_NOT_MATCHED,
+    EVENT_USERS_CHANGED,
 )
 from .coordinator import EkeyDataUpdateCoordinator
 from .enroll import EnrollManager
@@ -397,6 +398,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         processed twice (and the auto-confirm path to fire up to 4× when combined
         with the now-removed duplicate fire in sse_listener.py).
         """
+        # Only this entry's scanner. Every configured scanner registers this listener
+        # on the same bus, so without the check a second scanner's handler took this
+        # one's enrollment as its own and sent the confirmation to the wrong scanner.
+        # An event without entry_id (older sender) is still accepted.
+        if event.data.get("entry_id") not in (None, entry.entry_id):
+            return
+
         enstat = event.data.get("enstat")
         apid = event.data.get("apid")
         entryc = event.data.get("entryc", 0)
@@ -499,10 +507,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             _LOGGER.debug(">>> Enrollment notification updated: %s", status_msg)
         else:
-            _LOGGER.warning(
-                "Enrollment state event: APID %s not found in pending enrollments",
+            # Not started by the enroll_fingerprint service: the add-on's own page or
+            # another client, which confirms it itself. Confirming it here as well
+            # was a second confirmation for one session; the scanner answered ERROR
+            # and this posted "Fingerprint Enrollment Failed" for an enrollment that
+            # succeeded.
+            _LOGGER.debug(
+                "Enrollment state event for %s, not started here: left to its owner",
                 _fmt_apid(apid),
             )
+            return
 
         # ── Part 2: auto-confirm when scanner is ready ───────────────────────────
         #
@@ -581,6 +595,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Handle enrollment completion events
     async def handle_enrollment_complete(event):
         """Handle enrollment completion from SSE."""
+        # Only this entry's scanner — see handle_enrollment_state.
+        if event.data.get("entry_id") not in (None, entry.entry_id):
+            return
+
         apid = event.data.get("apid")
         success = event.data.get("success", False)
 
@@ -622,7 +640,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         _fmt_apid(apid), reconcile_err,
                     )
 
+                # Write, refresh, then announce (see async_refresh_now). The panel
+                # reloads on ekey_users_changed and reads the app coordinator's
+                # snapshot; before, nothing told it, and the snapshot did not have
+                # the new finger until the next five-minute poll.
+                await app_coordinator.async_refresh_now()
                 hass.bus.async_fire("ekey_ha_storage_updated")
+                hass.bus.async_fire(
+                    EVENT_USERS_CHANGED, {"entry_id": entry.entry_id, "reason": "enrolled"}
+                )
 
                 _LOGGER.info("Saved fingerprint mapping: %s finger %d -> %s", person_id, finger, _fmt_apid(apid))
 
@@ -654,12 +680,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # Remove from pending enrollments
                 pending.pop(apid, None)
             else:
-                _LOGGER.warning("Enrollment completed for APID=%s but not found in pending enrollments", _fmt_apid(apid))
+                # Started elsewhere (the add-on's page, another client): nothing to
+                # record here, but the scanner's count below still changed, and the
+                # page assigns the fingerprint to a user a few seconds later. Wait
+                # for that in the background, then let open panels reload — without
+                # this they showed it only after Refresh or the five-minute poll.
+                _LOGGER.debug("Enrollment completed for APID=%s, not started here", _fmt_apid(apid))
+                if (app_coordinator.data or {}).get("app_api"):
+
+                    async def _announce_external_enroll(apid: str = apid) -> None:
+                        await app_coordinator.async_refresh_after_external_enroll(apid)
+                        hass.bus.async_fire(
+                            EVENT_USERS_CHANGED,
+                            {"entry_id": entry.entry_id, "reason": "enrolled_elsewhere"},
+                        )
+
+                    entry.async_create_background_task(
+                        hass, _announce_external_enroll(), "ekey_external_enroll_refresh"
+                    )
 
             # Wait 3 seconds for scanner to finish processing before querying device info
             await asyncio.sleep(3)
             _LOGGER.debug("Refreshing coordinator data after enrollment completion")
-            await coordinator.async_request_refresh()
+            # Immediate, not the debounced async_request_refresh: see
+            # delete_fingerprint in coordinator.py.
+            await coordinator.async_refresh()
         else:
             state = event.data.get("state", "unknown")
             _LOGGER.error("Enrollment failed for APID=%s: %s", _fmt_apid(apid), state)

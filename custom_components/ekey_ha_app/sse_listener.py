@@ -151,6 +151,11 @@ class EkeySSEListener:
         """Handle incoming SSE event."""
         cmd = data.get("cmd")
 
+        # Tag events with the originating scanner so handlers act only on their own.
+        # Every config entry listens on the same bus, so an untagged event reaches the
+        # handlers of every configured scanner.
+        origin = {"entry_id": self.entry_id, "scanner_id": self.scanner_id}
+
         if cmd == "NOTIFY_FINGER_TOUCH":
             _LOGGER.info(">>> Finger touch detected - waiting for match result")
             self.hass.bus.async_fire(EVENT_FINGER_TOUCH, data)
@@ -159,9 +164,6 @@ class EkeySSEListener:
             apid = data.get("apid", "")
             apfar = data.get("apfar", -1)
             apfar_desc = data.get("apfar_desc", "")
-
-            # Tag every event with the originating scanner so handlers act only on it.
-            origin = {"entry_id": self.entry_id, "scanner_id": self.scanner_id}
 
             if apfar == MATCH_OK:
                 _LOGGER.info(">>> Match result: POSITIVE - APID=%s (%s) on %s", apid[:8] + "..." if apid else "none", apfar_desc, self.scanner_id)
@@ -202,7 +204,7 @@ class EkeySSEListener:
 
             # Fire enrollment state event for real-time UI updates
             _LOGGER.debug(">>> Firing EVENT_ENROLLMENT_STATE for APID=%s with data: %s", apid[:8] + "..." if apid else "None", data)
-            self.hass.bus.async_fire(EVENT_ENROLLMENT_STATE, data)
+            self.hass.bus.async_fire(EVENT_ENROLLMENT_STATE, {**data, **origin})
 
             # Check for completion states
             if enstat == ENROLL_STATE_FINISHED_SUCCESS:
@@ -212,6 +214,7 @@ class EkeySSEListener:
                     "success": True,
                     "entryc": entryc,
                     "ennumtpl": ennumtpl,
+                    **origin,
                 })
             elif enstat >= 50:  # Any failure state (50, 60, 70)
                 _LOGGER.warning("Enrollment failed for APID=%s with state=%s", apid[:8] + "...", state_name)
@@ -220,15 +223,14 @@ class EkeySSEListener:
                     "success": False,
                     "state": state_name,
                     "enstat": enstat,
+                    **origin,
                 })
 
         elif cmd == "NOTIFY_SESSION_RESET":
             # Not from the scanner: the backend lost a frame and re-keyed the session,
             # which also ended any enrollment on the scanner without a word.
             _LOGGER.info(">>> Scanner session re-established on %s", self.scanner_id)
-            self.hass.bus.async_fire(EVENT_SESSION_RESET, {
-                "entry_id": self.entry_id, "scanner_id": self.scanner_id,
-            })
+            self.hass.bus.async_fire(EVENT_SESSION_RESET, dict(origin))
 
         else:
             _LOGGER.debug("Received unknown event: %s", cmd)

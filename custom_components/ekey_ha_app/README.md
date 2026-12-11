@@ -22,7 +22,7 @@ events your automations trigger on.
    your HA config directory
 2. Restart Home Assistant — a custom integration is only discovered at startup
 3. Go to **Settings** → **Devices & Services** → **Add Integration**
-4. Search for **ekey module App**
+4. Search for **ekey module**
 5. Choose how Home Assistant reaches the backend:
 
 | Choice | Use it for | Fields |
@@ -61,13 +61,13 @@ used to need a dashboard full of helper entities:
 
 | Task | Where |
 | --- | --- |
-| List users and their fingers | panel → user list |
-| Add a user | panel → **Add user** |
-| Enrol a finger | panel → **Enroll fingerprint** (modal, live progress) |
-| Assign a fingerprint enrolled on the device | panel → **Unassigned fingerprints** |
-| Delete a fingerprint | panel → user list → **Delete** |
-| Back up every fingerprint template | panel → **Fingerprint storage** — *see below* |
-| Copy a fingerprint to another scanner | panel → **Fingerprint storage** → **Push** |
+| List users and their fingers on every scanner | panel → **Users** tab |
+| Add a user | panel → **Maintenance** → the scanner's **Users & persons** → **Add user** |
+| Enrol a finger | panel → **Users** → **Enroll fingerprint…** (modal, live progress), or on a scanner's **Users & persons** |
+| Assign a fingerprint enrolled on the device | scanner's **Users & persons** → **Unassigned fingerprints** |
+| Delete a fingerprint | scanner's **Users & persons** → user list → **Delete**; on every scanner: **Users** tab → trash icon |
+| Back up every fingerprint template | panel → **Maintenance** → **Create backup…** — *see below* |
+| Copy a fingerprint to another scanner | panel → **Users** → **Push missing…** |
 | Change which serial port the scanner is on | Settings → Devices & services → **Configure** — *not the panel, see below* |
 | Actions, automations, access log, MQTT, KNX | the backend's own **Admin** page |
 
@@ -84,17 +84,16 @@ Admin page rather than in this integration.
 
 ### Fingerprint storage — the central database
 
-The scanner dropdown carries one extra entry, **Fingerprint storage**, under a *Home
-Assistant* group. It holds a copy of every fingerprint **template**, which exists because
-a template cannot be re-derived: replace a sensor and, without a copy, everyone on it
-re-enrols. The copy is portable because the APID travels inside the template's own
-plaintext header, so a template written to another scanner keeps its identity.
+The **Users** tab shows the database and **Maintenance** holds its tools. It is a copy of
+every fingerprint **template**, which exists because a template cannot be re-derived:
+replace a sensor and, without a copy, everyone on it re-enrols. The copy is portable
+because the APID travels inside the template's own plaintext header, so a template written
+to another scanner keeps its identity.
 
-The picker's choice is remembered in `localStorage` under `ekey-panel.selection`, so
-the page reopens on the same scanner or on the database. It is checked against the live
-scanner list on load — a remembered entry that no longer exists is dropped rather than
-shown — and `__storage__` is a panel-side sentinel that never reaches the backend, in
-storage or anywhere else.
+Where the panel is is the address (`/ekey/users`, `/ekey/maintenance`,
+`/ekey/scanner/<entry_id>[/users]`), not a remembered choice, so Back and bookmarks work.
+`__storage__` is a panel-side sentinel for the database view that never reaches the
+backend.
 
 Each finger row shows one chip per scanner — `ok` / `missing` / `extra` / `?` (list
 unreadable, **not** the same as missing) / `n/a` (a different device variant, so it can
@@ -111,7 +110,7 @@ what makes "is this person on all my doors?" unanswerable. Every enrollment, whe
 is started, lands in the database (`enroll.py` takes the copy as part of finishing, before
 the panel is even told); only the storage-view enrollment fans it out.
 
-**Delete everywhere** on a finger row is the reverse, and its order is deliberate: each
+**Delete this fingerprint everywhere…** (trash icon on a finger row) is the reverse, and its order is deliberate: each
 scanner is deleted from, then **re-read to confirm** the fingerprint is really gone, then
 unassigned from that scanner's user list — and only when every scanner has confirmed is
 the database record dropped. A scanner that still lists it, or that could not be asked,
@@ -149,7 +148,7 @@ Assistant's own backups. See the repository README for the full note on that.
 
 Which serial port the scanner is on is a **connection setting**, so it lives with the host
 and token in the config entry's **Configure** dialog (Settings → Devices & services → ekey
-module App → Configure), not on this page. What it offers depends on what the backend says,
+module → Configure), not on this page. What it offers depends on what the backend says,
 because only the backend knows:
 
 | Backend | What you see |

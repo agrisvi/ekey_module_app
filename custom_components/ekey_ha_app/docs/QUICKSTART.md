@@ -1,4 +1,4 @@
-# Quick Start Guide — ekey module App
+# Quick Start Guide — ekey module
 
 **Tested with:** Home Assistant Container | Core 2026.4.4 | Frontend 20260325.8
 
@@ -11,7 +11,7 @@ helper entities it needed are gone.
 ## Step 1: Integration setup
 
 **Settings** → **Devices & Services** → **Add Integration**, and search for
-**ekey module App** — that is the name the integration registers, so searching for
+**ekey module** — that is the name the integration registers, so searching for
 "ekey" is the reliable way to find it.
 
 The first screen asks *how* Home Assistant reaches the backend, and the answer
@@ -54,7 +54,8 @@ prefix is the default. Verify your exact IDs via
 ## Step 2: Add a user
 
 1. Open **ekey** in the sidebar
-2. If you have more than one scanner, pick it in the **Scanner** dropdown
+2. Go to **Maintenance** and press **Users & persons** on the scanner's row (with more than
+   one scanner, pick the one you want)
 3. Under **Add user**, enter a **Name**
 4. Optionally choose a **Linked person** — a Home Assistant `person` entity. This
    is only an annotation: it is what lets an automation say *"Jane came home"*, and
@@ -214,7 +215,7 @@ only services this integration registers.
 ## Advanced: device options (ESP32 only)
 
 The **Configure** button on the integration entry (**Settings** → **Devices &
-Services** → *ekey module App* → **Configure**) offers two things:
+Services** → *ekey module* → **Configure**) offers two things:
 
 - **Push Wi-Fi credentials to the device** — set the SSID, optionally the password,
   the mDNS host name and the HTTPS port, and optionally reboot to apply. The current

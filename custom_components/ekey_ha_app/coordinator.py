@@ -337,8 +337,11 @@ class EkeyDataUpdateCoordinator(DataUpdateCoordinator):
                 # Wait 3 seconds for scanner to finish processing before refreshing
                 _LOGGER.debug("Waiting 3 seconds before refreshing after fingerprint deletion")
                 await asyncio.sleep(3)
-                # Refresh coordinator data after successful deletion
-                await self.async_request_refresh()
+                # Refresh coordinator data after successful deletion. Not
+                # async_request_refresh: it is debounced, so within 10 s of another
+                # refresh (or while one runs) it is put off until the cooldown ends,
+                # and the entities show the old count meanwhile.
+                await self.async_refresh()
             return success
 
     async def set_led_brightness(self, brightness: int) -> dict[str, Any]:

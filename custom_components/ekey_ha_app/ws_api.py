@@ -826,24 +826,29 @@ async def ws_storage_scanner_preview(hass: HomeAssistant, connection, msg) -> No
     bucket = (hass.data.get(DOMAIN) or {}).get(msg["entry_id"]) or {}
     users = ((getattr(bucket.get("app_coordinator"), "data", None) or {})
              .get("users") or [])
-    owner: dict[str, tuple[str, Any]] = {}
+    owner: dict[str, tuple[str, Any, Any]] = {}
     for user in users:
         for finger in user.get("fingers") or []:
             if isinstance(finger, dict) and finger.get("apid"):
                 owner[str(finger["apid"]).lower()] = (
                     user.get("username"),
                     finger.get("finger"),
+                    user.get("ha_person"),
                 )
 
-    items = [
-        {
+    items = []
+    for apid in row["on_scanner"]:
+        username, finger, ha_person = owner.get(apid.lower(), (None, None, None))
+        items.append({
             "apid": apid,
-            "user_hint": owner.get(apid.lower(), (None, None))[0],
-            "finger_hint": owner.get(apid.lower(), (None, None))[1],
+            "user_hint": username,
+            "finger_hint": finger,
             "in_database": apid.lower() in stored,
-        }
-        for apid in row["on_scanner"]
-    ]
+            # Same APID, person and finger already stored: the sync leaves it alone.
+            "unchanged": vault_mod.already_stored(
+                vault.data, apid, username, finger, ha_person
+            ),
+        })
     connection.send_result(
         msg["id"],
         {
@@ -852,7 +857,10 @@ async def ws_storage_scanner_preview(hass: HomeAssistant, connection, msg) -> No
             "dev_variant": row["dev_variant"],
             "items": items,
             "new_count": sum(1 for i in items if not i["in_database"]),
-            "known_count": sum(1 for i in items if i["in_database"]),
+            "known_count": sum(
+                1 for i in items if i["in_database"] and not i["unchanged"]
+            ),
+            "unchanged_count": sum(1 for i in items if i["unchanged"]),
         },
     )
 
