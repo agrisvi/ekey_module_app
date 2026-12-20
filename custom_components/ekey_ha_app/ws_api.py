@@ -49,7 +49,7 @@ from .jobs import (
     async_refresh_scanners,
 )
 from .panel import PANEL_VERSION_KEY
-from .person_map import user_person
+from .person_map import finger_is_active, user_person
 from .transfers import async_get_transfers
 
 _LOGGER = logging.getLogger(__name__)
@@ -320,6 +320,8 @@ async def ws_users_get(hass: HomeAssistant, connection, msg) -> None:
             "unassigned": data.get("unassigned") or [],
             "missing": data.get("missing") or [],
             "scanner_list_known": bool(data.get("scanner_list_known")),
+            # Which scanner is connected: a finger tagged with another serial is history.
+            "scanner_serial": data.get("scanner_serial"),
             "capabilities": data.get("capabilities"),
             "enroll": rt.enroll.status(),
         },
@@ -455,10 +457,13 @@ async def ws_user_delete(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], ERR_NOT_FOUND, "no such user")
         return
 
+    # Only this scanner's own fingers are on the sensor to delete. The records of a scanner
+    # that was replaced go with the user, but there is nothing to remove for them here.
+    serial = (rt.coordinator.data or {}).get("scanner_serial")
     apids = [
         f["apid"]
         for f in (user.get("fingers") or [])
-        if isinstance(f, dict) and isinstance(f.get("apid"), str)
+        if isinstance(f, dict) and isinstance(f.get("apid"), str) and finger_is_active(f, serial)
     ]
     for apid in apids:
         try:
@@ -532,8 +537,16 @@ async def ws_fingerprint_assign(hass: HomeAssistant, connection, msg) -> None:
             if isinstance(f, dict) and f.get("apid") != apid
         ]
 
-    evicted = [f for f in target["fingers"] if f.get("finger") == finger]
-    target["fingers"] = [f for f in target["fingers"] if f.get("finger") != finger]
+    # A slot held by a fingerprint of another scanner is not taken on this one.
+    serial = (rt.coordinator.data or {}).get("scanner_serial")
+    evicted = [
+        f for f in target["fingers"]
+        if f.get("finger") == finger and finger_is_active(f, serial)
+    ]
+    target["fingers"] = [
+        f for f in target["fingers"]
+        if f.get("finger") != finger or not finger_is_active(f, serial)
+    ]
     target["fingers"].append({"apid": apid, "finger": finger})
 
     await _put_users(rt, users, hass, msg["entry_id"], "fingerprint_assigned")

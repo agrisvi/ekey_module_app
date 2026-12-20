@@ -268,3 +268,141 @@ async def test_store_migration_refuses_a_newer_schema():
     except NotImplementedError:
         return
     raise AssertionError("a future schema version must not be silently accepted")
+
+
+# ------------------------------------------------- who owns a recognised fingerprint
+
+from types import SimpleNamespace  # noqa: E402
+
+from custom_components.ekey_ha_app.const import DOMAIN  # noqa: E402
+from custom_components.ekey_ha_app.person_map import (  # noqa: E402
+    async_resolve_apid,
+    display_name,
+)
+
+
+def _hass(users, persons=None, entry="e1"):
+    """A stand-in with the backend users cached the way the app coordinator keeps them."""
+    persons = persons or {}
+    states = SimpleNamespace(
+        get=lambda pid: (
+            SimpleNamespace(attributes={"friendly_name": persons[pid]}) if pid in persons else None
+        )
+    )
+    coordinator = SimpleNamespace(data={"users": users})
+    return SimpleNamespace(
+        states=states, data={DOMAIN: {entry: {"app_coordinator": coordinator}}}
+    )
+
+
+USERS = [
+    {"id": "u1", "username": "Agris", "ha_person": "person.owner",
+     "fingers": [{"apid": "a1", "finger": 7}]},
+    {"id": "u2", "username": "Guest", "fingers": [{"apid": "b1", "finger": 2}]},
+]
+
+
+def test_display_name_prefers_the_linked_person():
+    hass = _hass(USERS, {"person.owner": "Master"})
+    assert display_name(hass, USERS[0]) == "Master"
+
+
+def test_display_name_uses_the_username_when_there_is_no_link():
+    assert display_name(_hass(USERS), USERS[1]) == "Guest"
+
+
+def test_display_name_uses_the_username_when_the_person_no_longer_exists():
+    # person.owner is not a state on this Home Assistant: the link is stale.
+    assert display_name(_hass(USERS), USERS[0]) == "Agris"
+
+
+def test_display_name_of_a_nameless_unlinked_user_is_none():
+    assert display_name(_hass([]), {"username": "  "}) is None
+    assert display_name(_hass([]), {}) is None
+
+
+async def test_resolve_apid_returns_name_and_finger():
+    hass = _hass(USERS, {"person.owner": "Master"})
+    assert await async_resolve_apid(hass, "e1", "a1") == ("Master", 7)
+    assert await async_resolve_apid(hass, "e1", "b1") == ("Guest", 2)
+
+
+async def test_resolve_apid_of_a_stranger_is_nobody():
+    assert await async_resolve_apid(_hass(USERS), "e1", "zzz") == (None, None)
+
+
+# --------------------------------------- people of a replaced scanner are history
+
+from custom_components.ekey_ha_app.person_map import (  # noqa: E402
+    _cached_serial,
+    finger_is_active,
+)
+
+NEW_SN = "4500920151260002"
+OLD_SN = "4500920151250001"
+
+
+def test_a_finger_of_another_scanner_is_not_active():
+    assert finger_is_active({"apid": "a", "scanner": NEW_SN}, NEW_SN) is True
+    assert finger_is_active({"apid": "a", "scanner": OLD_SN}, NEW_SN) is False
+
+
+def test_nothing_is_hidden_on_a_guess():
+    # Untagged (older backend, or made before tagging) and an unknown serial both count as active.
+    assert finger_is_active({"apid": "a"}, NEW_SN) is True
+    assert finger_is_active({"apid": "a", "scanner": OLD_SN}, None) is True
+    assert finger_is_active({"apid": "a", "scanner": OLD_SN}, "") is True
+    assert finger_is_active({"apid": "a", "scanner": ""}, NEW_SN) is True
+
+
+def test_the_same_apid_on_two_scanners_names_the_right_person():
+    users = [
+        {"id": "old", "username": "Old", "fingers": [
+            {"apid": "same", "finger": 1, "scanner": OLD_SN}]},
+        {"id": "new", "username": "New", "fingers": [
+            {"apid": "same", "finger": 2, "scanner": NEW_SN}]},
+    ]
+    assert find_user_by_apid(users, "same", NEW_SN)["id"] == "new"
+    assert find_user_by_apid(users, "same", OLD_SN)["id"] == "old"
+    # Without a serial the first holder wins, as before.
+    assert find_user_by_apid(users, "same")["id"] == "old"
+
+
+def test_an_apid_of_a_replaced_scanner_names_nobody_here():
+    users = [{"id": "old", "username": "Old", "fingers": [
+        {"apid": "x", "finger": 1, "scanner": OLD_SN}]}]
+    assert find_user_by_apid(users, "x", NEW_SN) is None
+
+
+def test_the_person_map_leaves_out_the_other_scanners_fingers():
+    users = [{"id": "u", "username": "Jane", "ha_person": "person.jane", "fingers": [
+        {"apid": "a", "finger": 1, "scanner": NEW_SN},
+        {"apid": "b", "finger": 2, "scanner": OLD_SN}]}]
+    assert as_person_map(users, NEW_SN) == {"person.jane": {"fingerprints": {"1": "a"}}}
+    assert as_person_map(users) == {"person.jane": {"fingerprints": {"1": "a", "2": "b"}}}
+
+
+def _hass_with_serial(users, serial):
+    hass = _hass(users)
+    hass.data[DOMAIN]["e1"]["app_coordinator"].data["scanner_serial"] = serial
+    return hass
+
+
+async def test_resolve_apid_ignores_a_replaced_scanners_people():
+    users = [
+        {"id": "old", "username": "Old", "fingers": [
+            {"apid": "same", "finger": 1, "scanner": OLD_SN}]},
+        {"id": "new", "username": "New", "fingers": [
+            {"apid": "same", "finger": 2, "scanner": NEW_SN}]},
+    ]
+    hass = _hass_with_serial(users, NEW_SN)
+    assert await async_resolve_apid(hass, "e1", "same") == ("New", 2)
+    # Only the replaced scanner's finger knows this one: nobody on the scanner in use.
+    only_old = _hass_with_serial([users[0]], NEW_SN)
+    assert await async_resolve_apid(only_old, "e1", "same") == (None, None)
+
+
+def test_the_cached_serial_comes_from_the_app_coordinator():
+    assert _cached_serial(_hass_with_serial([], NEW_SN), "e1") == NEW_SN
+    assert _cached_serial(_hass([]), "e1") is None
+    assert _cached_serial(_hass_with_serial([], ""), "e1") is None

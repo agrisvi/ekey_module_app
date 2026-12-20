@@ -46,6 +46,7 @@ from .const import (
     EVENT_SESSION_RESET,
     EVENT_USERS_CHANGED,
 )
+from .person_map import finger_is_active
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -461,8 +462,16 @@ class EnrollManager:
             # One fingerprint per slot. An evicted template stays on the sensor
             # and becomes unassigned — the same behaviour as the device's own page,
             # and deliberately not a silent delete: it still opens the door.
-            evicted = [f for f in fingers if f.get("finger") == session.finger]
-            fingers = [f for f in fingers if f.get("finger") != session.finger]
+            # A slot held by a fingerprint of another (replaced) scanner is not taken here.
+            serial = (getattr(self.coordinator, "data", None) or {}).get("scanner_serial")
+            evicted = [
+                f for f in fingers
+                if f.get("finger") == session.finger and finger_is_active(f, serial)
+            ]
+            fingers = [
+                f for f in fingers
+                if f.get("finger") != session.finger or not finger_is_active(f, serial)
+            ]
             fingers = [f for f in fingers if f.get("apid") != session.apid]
             fingers.append(
                 {

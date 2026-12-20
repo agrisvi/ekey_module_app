@@ -364,6 +364,21 @@ function fingerCount(n) {
   return `<span class="count">${n} finger${n === 1 ? "" : "s"}</span>`;
 }
 
+/* The backend tags each finger with the serial of the scanner it was enrolled on. One tagged
+   with another serial is history: an APID only means something on the scanner that issued
+   it, so such a finger is shown apart and never counted as missing, as a taken slot, or as
+   something to delete from this scanner. Untagged fingers and an unknown serial count as
+   active — nothing is hidden on a guess. */
+function isOtherScanner(finger, serial) {
+  return Boolean(serial && finger && finger.scanner && finger.scanner !== serial);
+}
+
+/* "…0002": enough to tell two scanners apart without printing the whole serial. */
+function scannerTail(serial) {
+  const text = String(serial || "");
+  return text.length > 6 ? `…${text.slice(-6)}` : text;
+}
+
 /* Clip BEFORE escaping, never after. Cutting an escaped string can slice
    "&quot;" into "&quot" — which a browser still resolves to a quote inside an
    attribute value, which is an injection. A restored backup file is untrusted
@@ -1346,20 +1361,25 @@ class EkeyPanel extends HTMLElement {
     users.sort((a, b) => String(a.username || "").localeCompare(String(b.username || "")));
     const missing = new Set(this._data.missing || []);
     const busy = this._enroll && !this._enroll.done;
+    const serial = this._data.scanner_serial || null;
 
     const rows = users.map((user) => {
       if (this._editing === user.id) return this._renderUserEditor(user);
       const fingers = (user.fingers || []).slice().sort((a, b) => (a.finger || 0) - (b.finger || 0));
+      const active = fingers.filter((f) => !isOtherScanner(f, serial));
+      const dormant = fingers.length - active.length;
       const person = user.ha_person
         ? `<div class="person">${esc(this._personName(user.ha_person))}</div>`
         : `<div class="person muted">not linked to a person</div>`;
       const fingerHtml = fingers.length
         ? fingers.map((f) => {
-            const badge = !this._data.scanner_list_known
-              ? ""
-              : missing.has(f.apid)
-                ? '<span class="badge warn">missing on scanner</span>'
-                : '<span class="badge ok">on scanner</span>';
+            const badge = isOtherScanner(f, serial)
+              ? `<span class="badge" title="${esc(f.scanner)}">scanner ${esc(scannerTail(f.scanner))}</span>`
+              : !this._data.scanner_list_known
+                ? ""
+                : missing.has(f.apid)
+                  ? '<span class="badge warn">missing on scanner</span>'
+                  : '<span class="badge ok">on scanner</span>';
             return `<div class="finger">
                 <div>Finger ${esc(f.finger)}${badge}
                   <div class="apid">${esc(shortApid(f.apid))}</div>
@@ -1370,14 +1390,17 @@ class EkeyPanel extends HTMLElement {
       const key = `s:${this._entryId}:${user.id}`;
       const open = this._openUsers.has(key);
       /* The missing count stays on the name line — a problem must not hide behind the arrow. */
-      const gone = this._data.scanner_list_known ? fingers.filter((f) => missing.has(f.apid)).length : 0;
-      return `<div class="item">
+      const gone = this._data.scanner_list_known ? active.filter((f) => missing.has(f.apid)).length : 0;
+      /* Somebody with nothing on this scanner is history, not a user of it: dimmed. */
+      const dim = fingers.length && !active.length ? ' style="opacity:.6"' : "";
+      return `<div class="item"${dim}>
           <div class="top">
             <div class="who">
               ${fingers.length ? foldButton(key, open) : ""}
               <div><span class="name">${esc(user.username)}</span>${
-                fingers.length ? fingerCount(fingers.length) : ""}${
-                gone ? `<span class="badge warn">${gone} missing on scanner</span>` : ""}${person}</div>
+                active.length ? fingerCount(active.length) : ""}${
+                gone ? `<span class="badge warn">${gone} missing on scanner</span>` : ""}${
+                dormant ? `<span class="badge">${dormant} on another scanner</span>` : ""}${person}</div>
             </div>
             <div><button class="sm ghost" data-edit="${esc(user.id)}"${busy ? " disabled" : ""}>Edit</button></div>
           </div>
@@ -1409,7 +1432,12 @@ class EkeyPanel extends HTMLElement {
   }
 
   _renderUserEditor(user) {
-    const fingers = (user.fingers || []).slice().sort((a, b) => (a.finger || 0) - (b.finger || 0));
+    /* Only this scanner's fingers: Delete removes the template from the scanner, and a finger
+       of another scanner is not there to remove. */
+    const serial = this._data.scanner_serial || null;
+    const fingers = (user.fingers || [])
+      .filter((f) => !isOtherScanner(f, serial))
+      .sort((a, b) => (a.finger || 0) - (b.finger || 0));
     const fingerHtml = fingers.map((f) => `
       <div class="finger">
         <div>Finger ${esc(f.finger)}<div class="apid">${esc(shortApid(f.apid))}</div></div>
@@ -1451,19 +1479,26 @@ class EkeyPanel extends HTMLElement {
         <div class="apid">${esc(apid)}</div>
         <div class="bar" style="margin:0">
           <select data-assign-user="${esc(apid)}">
+            <option value="" selected disabled>Choose user…</option>
             ${users.map((u) => `<option value="${esc(u.id)}">${esc(u.username)}</option>`).join("")}
           </select>
           <select data-assign-finger="${esc(apid)}">
+            <option value="" selected disabled>Choose finger…</option>
             ${Array.from({ length: FINGER_COUNT }, (_, i) =>
               `<option value="${i + 1}">Finger ${i + 1}</option>`).join("")}
           </select>
-          <button class="sm" data-assign="${esc(apid)}"${users.length ? "" : " disabled"}>Assign</button>
+          <button class="sm" data-assign="${esc(apid)}" disabled>Assign</button>
           <button class="sm danger" data-delfp="${esc(apid)}">Delete</button>
         </div>
       </div>`).join("");
 
     return `<div class="card">
-        <h2>Unassigned fingerprints</h2>
+        <div class="bar" style="margin:0;justify-content:space-between">
+          <h2 style="margin:0">Unassigned fingerprints</h2>
+          <button class="sm danger" data-delall-unassigned
+                  title="Delete every fingerprint on this list from the scanner"
+                  >Delete all (${orphans.length})…</button>
+        </div>
         <p class="hint">The scanner holds ${orphans.length} fingerprint(s) that belong to no user —
           usually an enrolment that finished after a page gave up, or a delete that failed. They
           already work; all that is missing is who they belong to. <b>Assign</b> them rather than
@@ -2355,7 +2390,9 @@ class EkeyPanel extends HTMLElement {
     const starting = this._enrollStarting;
     const users = this._data.users || [];
     const selected = users.find((u) => u.id === this._enrollUser) || users[0];
-    const used = new Set(((selected && selected.fingers) || []).map((f) => f.finger));
+    const serial = this._data.scanner_serial || null;
+    const used = new Set(((selected && selected.fingers) || [])
+      .filter((f) => !isOtherScanner(f, serial)).map((f) => f.finger));
     return `<h2>Enroll fingerprint</h2>
         <p class="hint" style="margin-top:0">Pick who this finger belongs to, then press Enroll
           and follow the scanner.</p>
@@ -2531,6 +2568,19 @@ class EkeyPanel extends HTMLElement {
       el.addEventListener("click", () => this._deleteFingerprint(el.getAttribute("data-delfp"))));
     root.querySelectorAll("[data-assign]").forEach((el) =>
       el.addEventListener("click", () => this._assign(el.getAttribute("data-assign"))));
+    root.querySelectorAll("[data-delall-unassigned]").forEach((el) =>
+      el.addEventListener("click", () => this._deleteAllUnassigned()));
+    /* Nothing is preselected on an unassigned fingerprint: with 30 of them in a column, a
+       default "first user, finger 1" is one careless click from putting a stranger's finger
+       in someone's slot. Assign stays inert until both the user and the finger are chosen. */
+    root.querySelectorAll("[data-assign-user]").forEach((userSel) => {
+      const apid = userSel.getAttribute("data-assign-user");
+      const fingerSel = root.querySelector(`[data-assign-finger="${apid}"]`);
+      const button = root.querySelector(`[data-assign="${apid}"]`);
+      const sync = () => { if (button) button.disabled = !(userSel.value && fingerSel && fingerSel.value); };
+      userSel.addEventListener("change", sync);
+      if (fingerSel) fingerSel.addEventListener("change", sync);
+    });
     root.querySelectorAll("[data-cancel-enroll]").forEach((el) =>
       el.addEventListener("click", () => this._cancelEnroll(el.getAttribute("data-cancel-enroll"))));
     root.querySelectorAll("[data-push]").forEach((el) =>
@@ -2656,7 +2706,9 @@ class EkeyPanel extends HTMLElement {
 
   _takenFingers(users, userId) {
     const user = (users || []).find((u) => u.id === userId);
-    return ((user && user.fingers) || []).map((f) => f.finger);
+    const serial = (this._data && this._data.scanner_serial) || null;
+    return ((user && user.fingers) || [])
+      .filter((f) => !isOtherScanner(f, serial)).map((f) => f.finger);
   }
 
   async _startStorageEnroll() {
@@ -3118,7 +3170,8 @@ class EkeyPanel extends HTMLElement {
 
   async _deleteUser(userId) {
     const user = (this._data.users || []).find((u) => u.id === userId);
-    const count = ((user && user.fingers) || []).length;
+    const serial = (this._data && this._data.scanner_serial) || null;
+    const count = ((user && user.fingers) || []).filter((f) => !isOtherScanner(f, serial)).length;
     const question = count
       ? `Delete "${user.username}" and its ${count} fingerprint(s) from the scanner?`
       : `Delete "${user ? user.username : userId}"?`;
@@ -3142,11 +3195,36 @@ class EkeyPanel extends HTMLElement {
     return result;
   }
 
+  /* Every fingerprint on the scanner that no user owns, one after another (the scanner
+     answers one request at a time). Each delete is verified on the sensor by the backend
+     (`fingerprints/delete`), so a failure stops the run and says how far it got. */
+  async _deleteAllUnassigned() {
+    const orphans = [...((this._data && this._data.unassigned) || [])];
+    if (!orphans.length) return;
+    if (!confirm(
+      `Delete all ${orphans.length} unassigned fingerprint(s) from the scanner?\n\n` +
+      "None of them belongs to a user. This cannot be undone.")) return;
+    let done = 0;
+    for (const apid of orphans) {
+      this._say(`Deleting unassigned fingerprints… ${done + 1} of ${orphans.length}`, "ok");
+      const result = await this._call(
+        { type: "ekey_ha_app/fingerprints/delete", entry_id: this._entryId, apid });
+      if (!result) {
+        this._say(`Stopped after ${done} of ${orphans.length}: the scanner did not confirm a delete. Try again.`, "err");
+        await this._load();
+        return;
+      }
+      done += 1;
+    }
+    await this._load();
+    this._say(`${done} unassigned fingerprint(s) deleted.`, "ok");
+  }
+
   async _assign(apid) {
     const root = this.shadowRoot;
     const userSel = root.querySelector(`[data-assign-user="${apid}"]`);
     const fingerSel = root.querySelector(`[data-assign-finger="${apid}"]`);
-    if (!userSel || !fingerSel) return;
+    if (!userSel || !fingerSel || !userSel.value || !fingerSel.value) return;
     const result = await this._call({
       type: "ekey_ha_app/fingerprints/assign",
       entry_id: this._entryId,

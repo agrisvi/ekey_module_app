@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.9
+
+- **Documentation: the README says what the integration is for and how to install it.** A
+  "What it does" section (the core function, the additional ones, and what it is not), and the
+  install steps now name the **Marketplace** that Home Assistant 2026.11 and newer have built in
+  (HACS on 2026.10 and older); the access events' fields, including `scanner_name` and
+  `scanner_serial`, are listed.
+
+- **New: "Delete all" on the Unassigned fingerprints card.** The card lists templates the scanner holds for nobody, which after a new system or a replaced scanner can be dozens, and each one had its own **Delete**. **Delete all (N)…** asks once and then deletes them one after another through the same verified `fingerprints/delete` as the single button; if the scanner does not confirm one, the run stops and says how far it got (`www/ekey-panel.js` `_deleteAllUnassigned()`; tests in `tests/panel_render_test.mjs`).
+- **Fixed: every row of "Unassigned fingerprints" came with a user and a finger already chosen.** The first user and "Finger 1" were preselected in all of them, so one careless click on **Assign** put a stranger's fingerprint into someone's first slot (and, with 30 rows in a column, it was easy). The two lists now start on "Choose user…" and "Choose finger…", and **Assign** stays inert until both are picked (`www/ekey-panel.js` `_renderUnassigned()`, `_wire()`, `_assign()`; test in `tests/panel_render_test.mjs`).
+- **New: people of a replaced scanner are history, and every access event names its scanner.** The backend tags users' fingers with the serial of the scanner they were enrolled on. The integration reads `scanner_serial` from the capabilities and uses it to resolve a recognised APID only against the fingers of the scanner in use (the same APID can exist on two scanners for different people), and to leave the other scanners' fingers out of "missing on scanner", slot checks, enrolment eviction and "delete user" (there is nothing to remove from this sensor). The panel shows them with a "scanner …serial" badge, dimmed when a user has nothing on this scanner. Access events carry `scanner_name` and `scanner_serial`, the Last access sensor has them as attributes, and the logbook line ends with "on <scanner>" once more than one scanner is configured (`person_map.py`, `app_coordinator.py`, `capabilities.py`, `ws_api.py`, `enroll.py`, `sensor.py`, `logbook.py`, `__init__.py`, `www/ekey-panel.js`).
+- **Fixed: with two scanners, "Last access" and Activity showed one scanner's activity on both.**
+  A finger touch appeared as two identical "Notify fingerprint touch" events, and the same
+  recognition read "Granted: Master" on one scanner and "Granted: Unknown" on the other. Every
+  scanner's sensor listened to every scanner's events; it now takes only its own (the finger
+  touch event was the one that did not say which scanner it came from).
+- **Fixed: a known user could read "Unknown" in Activity.** The name came only from the Home
+  Assistant person linked to the user, so a user without that link — or linked to a person that
+  does not exist in this Home Assistant (users copied from another system) — was "Unknown" even
+  though the scanner knows who it is. It now falls back to the user's own name; "Unknown" is left
+  for a fingerprint that belongs to nobody.
+
 ## 1.3.8
 
 - **Changed: the integration is now called "ekey module"** (it was "ekey module App"), because

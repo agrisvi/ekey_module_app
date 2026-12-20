@@ -101,20 +101,45 @@ def user_person(user: dict[str, Any]) -> str | None:
     return value if isinstance(value, str) and value.startswith("person.") else None
 
 
-def find_user_by_apid(users: list[dict[str, Any]], apid: str) -> dict[str, Any] | None:
+def finger_is_active(finger: dict[str, Any], serial: str | None) -> bool:
+    """Whether ``finger`` belongs to the scanner whose serial number is ``serial``.
+
+    The backend tags each finger with the serial of the scanner it was enrolled on.
+    A finger tagged with another serial is history — an APID is only meaningful on
+    the scanner that issued it, and two scanners can hand out the same one for
+    different fingers. Untagged fingers (older backends, or made before tagging) and an
+    unknown current serial count as active: nothing is hidden on a guess.
+    """
+    if not isinstance(serial, str) or not serial:
+        return True
+    tag = finger.get("scanner") if isinstance(finger, dict) else None
+    return not (isinstance(tag, str) and tag and tag != serial)
+
+
+def find_user_by_apid(
+    users: list[dict[str, Any]], apid: str, serial: str | None = None
+) -> dict[str, Any] | None:
     """The app user holding ``apid``, or ``None``.
 
     The APID is the join key everywhere — it is what the sensor reports on a
-    recognition and the only identifier both sides agree on.
+    recognition and the only identifier both sides agree on. With ``serial`` the
+    fingers of another scanner are skipped, so an APID that a replaced scanner once
+    issued does not name somebody on the scanner that is connected now.
     """
     for user in users:
         for finger in user.get("fingers") or []:
-            if isinstance(finger, dict) and finger.get("apid") == apid:
+            if (
+                isinstance(finger, dict)
+                and finger.get("apid") == apid
+                and finger_is_active(finger, serial)
+            ):
                 return user
     return None
 
 
-def as_person_map(users: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def as_person_map(
+    users: list[dict[str, Any]], serial: str | None = None
+) -> dict[str, dict[str, Any]]:
     """Render backend users into the legacy ``{person_id: {"fingerprints": …}}`` shape.
 
     The existing sensor, select and button platforms all speak this shape. Giving
@@ -129,7 +154,7 @@ def as_person_map(users: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             continue
         fingerprints = result.setdefault(person_id, {"fingerprints": {}})["fingerprints"]
         for finger in user.get("fingers") or []:
-            if not isinstance(finger, dict):
+            if not isinstance(finger, dict) or not finger_is_active(finger, serial):
                 continue
             apid = finger.get("apid")
             slot = finger.get("finger")
@@ -147,10 +172,83 @@ async def async_person_map(hass: HomeAssistant, entry_id: str | None = None) -> 
     """
     users = _cached_users(hass, entry_id)
     if users is not None:
-        return as_person_map(users)
+        return as_person_map(users, _cached_serial(hass, entry_id))
     data = await async_load(hass)
     legacy = data.get("legacy")
     return legacy if isinstance(legacy, dict) else {}
+
+
+def display_name(hass: HomeAssistant, user: dict[str, Any]) -> str | None:
+    """What to call this app user in the logbook: the linked HA person, else its own name.
+
+    The link is an annotation that can be missing or stale — a user created on the
+    scanner's own page has none, and one copied from another system may point at a
+    ``person.*`` that does not exist here. The backend still knows who it is, so the
+    user's own ``username`` is the next best thing, and only a fingerprint that belongs
+    to nobody is "Unknown".
+    """
+    person_id = user_person(user)
+    if person_id:
+        state = hass.states.get(person_id)
+        if state is not None:
+            return state.attributes.get("friendly_name", person_id)
+    name = user.get("username")
+    return name if isinstance(name, str) and name.strip() else None
+
+
+async def async_resolve_apid(
+    hass: HomeAssistant, entry_id: str | None, apid: str
+) -> tuple[str | None, int | None]:
+    """``(name, finger)`` of the owner of ``apid``; ``(None, None)`` when nobody owns it.
+
+    ``name`` is ``None`` when the owner has no usable name. Looks in the scanner's own
+    users (``entry_id``): the APID is the join key, but only within one scanner's list.
+    """
+    users = _cached_users(hass, entry_id)
+    if users is not None:
+        serial = _cached_serial(hass, entry_id)
+        user = find_user_by_apid(users, apid, serial)
+        if user is None:
+            return None, None
+        finger = None
+        for item in user.get("fingers") or []:
+            if (
+                isinstance(item, dict)
+                and item.get("apid") == apid
+                and finger_is_active(item, serial)
+                and isinstance(item.get("finger"), int)
+            ):
+                finger = item["finger"]
+                break
+        return display_name(hass, user), finger
+
+    # Backend not known yet: the preserved v1 map, person → {finger: apid}.
+    data = await async_load(hass)
+    legacy = data.get("legacy")
+    for pid, pdata in (legacy.items() if isinstance(legacy, dict) else []):
+        for slot, stored in (pdata or {}).get("fingerprints", {}).items():
+            if stored == apid:
+                state = hass.states.get(pid)
+                name = state.attributes.get("friendly_name", pid) if state else None
+                try:
+                    return name, int(slot)
+                except (TypeError, ValueError):
+                    return name, None
+    return None, None
+
+
+def _cached_serial(hass: HomeAssistant, entry_id: str | None) -> str | None:
+    """Serial number of the scanner behind ``entry_id``, as its backend last reported it."""
+    domain_data = hass.data.get(DOMAIN) or {}
+    entry_ids = [entry_id] if entry_id else list(domain_data.keys())
+    for candidate in entry_ids:
+        bucket = domain_data.get(candidate)
+        if not isinstance(bucket, dict):
+            continue
+        data = getattr(bucket.get("app_coordinator"), "data", None)
+        if isinstance(data, dict) and isinstance(data.get("scanner_serial"), str):
+            return data["scanner_serial"] or None
+    return None
 
 
 def _cached_users(hass: HomeAssistant, entry_id: str | None) -> list[dict[str, Any]] | None:

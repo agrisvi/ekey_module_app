@@ -4,6 +4,29 @@ A **Home Assistant custom component** for the **ekey module fingerprint scanner*
 (OEM version): a sidebar panel for managing users and their fingerprints, plus
 entities, services and events.
 
+## What it does
+
+**Core function:** the Home Assistant connector for the scanner. It shows the scanner in Home
+Assistant and lets you manage it from there. It does not talk to the scanner itself: it reaches
+the *backend* (the add-on, a standalone daemon, or the ESP32 firmware) over HTTP, and the backend
+talks to the scanner and decides who may open the door.
+
+**Additional functions:**
+
+- **A central copy of every fingerprint template**, so a scanner can be repaired, replaced or
+  added without everyone enrolling again. The template carries its APID, so one finger keeps one
+  identity on every scanner. This is a registry and distribution role: the integration keeps the
+  copy, shows which finger is on which scanner, and pushes, adopts, syncs and deletes on request.
+  It never opens a door; the scanners decide that on their own.
+- **The ekey panel** in the sidebar: users, fingers, enrollment, backup and restore.
+- **Entities, services and events**: three sensors, two LED buttons, enroll/delete/brightness
+  services and access events for your own automations.
+- **Blueprints** for reactions that need a Home Assistant entity (a switch, a notification).
+
+What it is **not**: the authority for users and access rights (those live on the backend, so a
+recognised finger still works while Home Assistant is down), and not a server that the scanners
+connect to.
+
 ---
 
 ## Architecture
@@ -56,26 +79,43 @@ backend running you get as far as the last screen and are turned away. See
 [Requirements](#requirements) above; on Home Assistant OS the easiest route is the
 [ekey module Daemon add-on](https://github.com/agrisvi/ekey_module_addon).
 
-### Option 1: HACS — one click
+> **Which one do I use?** From **Home Assistant 2026.11** the integration is installed
+> through the built-in **Marketplace** (**Settings** → **Marketplace**). Before 2026.11
+> it is installed through **HACS**. The Marketplace is HACS built into Home Assistant:
+> same repositories, same `hacs.json`.
 
-[![Open your Home Assistant instance and open a repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=agrisvi&repository=ekey_module_app&category=integration)
+### Option 1: Marketplace (HACS) — one click
 
-That opens HACS on **your own** Home Assistant with this repository already filled in.
-Press **Download**, then restart Home Assistant.
+[![Open your Home Assistant instance and open a repository in the Marketplace (HACS).](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=agrisvi&repository=ekey_module_app&category=integration)
+
+That opens the Marketplace on **your own** Home Assistant with this repository already
+filled in. Press **Install**, then restart Home Assistant. The same link opens HACS on
+Home Assistant 2026.10 and older.
 
 The same thing by hand, if the link cannot reach your instance:
+
+**Home Assistant 2026.11 or newer — Marketplace** (built in, nothing to install first):
+
+1. **Settings** → **Marketplace** (administrators only)
+2. **Add from link** (top right), enter `agrisvi/ekey_module_app`, **Add**
+   (choose the type **Integration** if it asks)
+3. Find **ekey module** and press **Install**
+4. Restart Home Assistant
+
+**Home Assistant 2026.10 or older — HACS:**
 
 1. **HACS** → **⋮** (top right) → **Custom repositories**
 2. Repository `https://github.com/agrisvi/ekey_module_app`, type **Integration**
 3. **Add**, then find **ekey module** in the list and **Download**
 4. Restart Home Assistant
 
-HACS is not part of Home Assistant and has to be installed once first. If there is no
-**HACS** entry in your sidebar you do not have it — see
-[hacs.xyz](https://hacs.xyz/docs/use/download/download/), or skip it and use Option 2,
+Before 2026.11 HACS is not part of Home Assistant and has to be installed once first; if
+there is no **HACS** entry in your sidebar you do not have it — see
+[hacs.xyz](https://hacs.xyz/docs/use/download/download/). From 2026.11 on it is replaced
+by the Marketplace and cannot be installed separately. Or skip both and use Option 2,
 which installs exactly the same files.
 
-### Option 2: Manual — no HACS
+### Option 2: Manual — no Marketplace / HACS
 
 Copy `custom_components/ekey_ha_app/` from this repository into your Home Assistant
 configuration directory, so that `config/custom_components/ekey_ha_app/manifest.json`
@@ -365,15 +405,18 @@ scanner gets two commands.
 | `ekey_finger_touch` | `entry_id` | Finger placed on scanner |
 | `ekey_fingerprint_matched` | `apid`, `apfar`, `apfar_desc`, `entry_id`, `scanner_id` | Fingerprint matched successfully |
 | `ekey_fingerprint_not_matched` | `apfar`, `apfar_desc`, `entry_id`, `scanner_id` | Fingerprint did not match |
-| `ekey_access_granted` | `person_name`, `finger`, `entity_id`, `entry_id` | Match with the user resolved — **the one to build automations on** |
-| `ekey_access_denied` | `apfar_desc`, `entity_id`, `entry_id` | Refusal, with the reason |
+| `ekey_access_granted` | `person_name`, `finger`, `entity_id`, `entry_id`, `scanner_name`, `scanner_serial` | Match with the user resolved — **the one to build automations on** |
+| `ekey_access_denied` | `apfar_desc`, `entity_id`, `entry_id`, `scanner_name`, `scanner_serial` | Refusal, with the reason |
 | `ekey_enrollment_state` | `apid`, `enstat`, `entryc`, `ennumtpl` | Enrollment progress update |
 | `ekey_users_changed` | `entry_id`, `reason` | The user document changed |
 | `ekey_session_reset` | `entry_id`, `scanner_id` | The backend lost a frame and re-keyed the scanner session; a running enrollment on that scanner has ended (since 1.3.4) |
 | `ekey_connection_lost` | — | Connection to daemon lost |
 
 `entry_id` says which scanner an event came from — check it in any automation on a
-multi-scanner install. Match and no-match events are automatically recorded in the
+multi-scanner install. The two access events also carry `scanner_name` (what you called the
+scanner in Home Assistant) and `scanner_serial` (its serial number, once the backend has
+reported it; left out while unknown), so an automation can tell two scanners, or a replaced
+one, apart without looking up the entry. Match and no-match events are automatically recorded in the
 HA **Logbook** as `ekey Access — Access GRANTED: <name> (finger <n>)` and
 `ekey Access — Access DENIED: <reason>`.
 
@@ -414,7 +457,7 @@ copied into `config/blueprints/automation/ekey/` once — paste the YAML under
 **Settings** → **Automations & scenes** → **Blueprints** → **Import Blueprint**. From
 a clone of this repository, [`scripts/install_blueprints.sh`](scripts/install_blueprints.sh)
 (or `.ps1` on Windows) does all three at once; that script sits outside
-`custom_components/`, so it is not part of a HACS install. See
+`custom_components/`, so it is not part of a Marketplace/HACS install. See
 [`custom_components/ekey_ha_app/blueprints/README.md`](custom_components/ekey_ha_app/blueprints/README.md)
 and [`scripts/INSTALL_BLUEPRINTS.md`](scripts/INSTALL_BLUEPRINTS.md).
 
@@ -446,7 +489,7 @@ for a comprehensive set of copy-paste automation examples covering:
 ### Repository layout
 
 ```text
-custom_components/ekey_ha_app/   ← everything HACS installs, and nothing else
+custom_components/ekey_ha_app/   ← everything the Marketplace/HACS installs, and nothing else
 ├── blueprints/                  three automation blueprints + their README
 ├── docs/                        QUICKSTART.md, AUTOMATION_EXAMPLES.md
 ├── translations/, www/          strings and the sidebar panel's JS
@@ -455,7 +498,7 @@ scripts/                         install_blueprints.sh / .ps1 — clone-only too
 tests/                           pytest suite + the Node panel render test
 ```
 
-The split matters: HACS downloads the contents of `custom_components/ekey_ha_app/`
+The split matters: the Marketplace (HACS) downloads the contents of `custom_components/ekey_ha_app/`
 only, so anything a user needs at runtime has to live inside it, and anything that is
 maintainer tooling should not. That is why the blueprints ship with the integration
 but the scripts that copy them do not.

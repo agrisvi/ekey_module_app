@@ -42,6 +42,11 @@ class Capabilities:
     trigger_kinds: list[str] = field(default_factory=list)
     template_tokens: list[str] = field(default_factory=list)
     features: dict[str, bool] = field(default_factory=dict)
+    # Serial number of the scanner the backend is connected to right now. Users and
+    # fingers are tagged with the serial of the scanner they were enrolled on
+    # (``features.people_by_scanner``); a finger tagged with a different serial is
+    # history, not something this scanner can recognise. None when not reported.
+    scanner_serial: str | None = None
 
     @property
     def has_app_api(self) -> bool:
@@ -87,6 +92,7 @@ class Capabilities:
             "trigger_kinds": self.trigger_kinds,
             "template_tokens": self.template_tokens,
             "features": self.features,
+            "scanner_serial": self.scanner_serial,
         }
 
 
@@ -134,6 +140,11 @@ def _parse(payload: dict) -> Capabilities:
             t for t in (payload.get("template_tokens") or []) if isinstance(t, str)
         ],
         features=features,
+        scanner_serial=(
+            payload["scanner_serial"]
+            if isinstance(payload.get("scanner_serial"), str) and payload["scanner_serial"]
+            else None
+        ),
     )
 
 

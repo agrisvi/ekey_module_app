@@ -59,3 +59,48 @@ async def test_a_real_answer_is_not_asked_again():
         await EkeyAppCoordinator._async_update_data(me)
 
     assert calls == []
+
+
+# ------------------------------------- people of a replaced scanner are not "missing"
+
+
+class TwoScannersClient:
+    """The backend holds people of a replaced scanner and of the one connected now."""
+
+    async def async_get_users(self):
+        return [
+            {"id": "u1", "username": "Now", "fingers": [
+                {"apid": "here-ok", "finger": 1, "scanner": "NEW"},
+                {"apid": "here-gone", "finger": 2, "scanner": "NEW"},
+                {"apid": "untagged-gone", "finger": 3},
+            ]},
+            {"id": "u2", "username": "Before", "fingers": [
+                {"apid": "old-1", "finger": 1, "scanner": "OLD"},
+            ]},
+        ]
+
+    async def async_list_fingerprints(self):
+        return ["here-ok", "stray"]
+
+
+async def test_the_replaced_scanners_fingers_are_not_reported_missing():
+    caps = Capabilities(source=SOURCE_ENDPOINT, features={"users": True}, scanner_serial="NEW")
+    me = SimpleNamespace(capabilities=caps, client=TwoScannersClient())
+
+    data = await EkeyAppCoordinator._async_update_data(me)
+
+    assert data["scanner_serial"] == "NEW"
+    # old-1 belongs to a scanner that is not connected: history, not a fault.
+    assert data["missing"] == ["here-gone", "untagged-gone"]
+    # A template on the sensor that no user owns is still unassigned.
+    assert data["unassigned"] == ["stray"]
+
+
+async def test_without_a_serial_every_finger_counts_as_before():
+    caps = Capabilities(source=SOURCE_ENDPOINT, features={"users": True})
+    me = SimpleNamespace(capabilities=caps, client=TwoScannersClient())
+
+    data = await EkeyAppCoordinator._async_update_data(me)
+
+    assert data["scanner_serial"] is None
+    assert data["missing"] == ["here-gone", "old-1", "untagged-gone"]

@@ -158,7 +158,9 @@ class EkeySSEListener:
 
         if cmd == "NOTIFY_FINGER_TOUCH":
             _LOGGER.info(">>> Finger touch detected - waiting for match result")
-            self.hass.bus.async_fire(EVENT_FINGER_TOUCH, data)
+            # Tagged like the match events: with two scanners every "Last access" sensor
+            # listens on the same bus, and an untagged touch made both of them show it.
+            self.hass.bus.async_fire(EVENT_FINGER_TOUCH, {**data, **origin})
 
         elif cmd == "NOTIFY_AP_MATCHED":
             apid = data.get("apid", "")

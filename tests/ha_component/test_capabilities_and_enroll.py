@@ -308,3 +308,19 @@ async def test_a_refresh_failure_still_finishes_the_enrollment():
 
     assert session.done and session.ok
     assert any(e.startswith("fire:") for e in log.events), "it was still announced"
+
+
+async def test_the_scanner_serial_is_read_from_the_endpoint():
+    session = FakeSession()
+    session.add("GET", "/app/v1/capabilities",
+                body={**FULL_CAPS, "scanner_serial": "4500920151260002"})
+    caps = await async_detect(client(session))
+    assert caps.scanner_serial == "4500920151260002"
+    assert caps.as_dict()["scanner_serial"] == "4500920151260002"
+
+
+async def test_a_missing_or_blank_scanner_serial_is_none():
+    for body in (FULL_CAPS, {**FULL_CAPS, "scanner_serial": ""}, {**FULL_CAPS, "scanner_serial": 5}):
+        session = FakeSession()
+        session.add("GET", "/app/v1/capabilities", body=body)
+        assert (await async_detect(client(session))).scanner_serial is None

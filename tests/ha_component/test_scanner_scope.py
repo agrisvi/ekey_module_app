@@ -114,3 +114,30 @@ def test_resolve_entry_id_by_scanner_device(monkeypatch, device):
     assert services._resolve_entry_id(hass, SimpleNamespace(data={"scanner": "dev"})) == "e2"
     with pytest.raises(HomeAssistantError):
         services._resolve_entry_id(hass, SimpleNamespace(data={"scanner": "unknown"}))
+
+
+# --------------------------------------------- "Last access" shows only its own scanner
+
+from custom_components.ekey_ha_app.sensor import EkeyLastAccessSensor  # noqa: E402
+
+
+def _sensor(entry_id):
+    entry = SimpleNamespace(entry_id=entry_id, data={})
+    return EkeyLastAccessSensor(entry)
+
+
+@pytest.mark.parametrize(
+    "origin, mine",
+    [("e1", True), ("e2", False), (None, True)],
+)
+def test_last_access_ignores_another_scanners_events(origin, mine):
+    sensor = _sensor("e1")
+    data = {} if origin is None else {"entry_id": origin}
+    assert sensor._is_mine(SimpleNamespace(data=data)) is mine
+
+
+async def test_finger_touch_names_its_scanner():
+    listener, bus = _listener()
+    await listener._handle_event({"cmd": "NOTIFY_FINGER_TOUCH"})
+    (event_type, data), = bus.fired
+    assert data["entry_id"] == "e1"

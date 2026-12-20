@@ -182,15 +182,45 @@ class EkeyLastAccessSensor(SensorEntity):
             self.hass.bus.async_listen(EVENT_FINGERPRINT_NOT_MATCHED, self._on_not_matched)
         )
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Which scanner this is, so two scanners' activity is never confused.
+
+        An APID is only meaningful on the scanner that issued it; the name is the config
+        entry's title and the serial is what the backend reports for the connected scanner.
+        """
+        attrs: dict[str, Any] = {}
+        if self._entry.title:
+            attrs["scanner_name"] = self._entry.title
+        serial = person_map._cached_serial(self.hass, self._entry.entry_id) if self.hass else None
+        if serial:
+            attrs["scanner_serial"] = serial
+        return attrs
+
+    def _is_mine(self, event) -> bool:
+        """Whether the event came from this entry's scanner.
+
+        Every config entry's sensor listens on the one event bus, so with two scanners
+        each would otherwise show the other's activity — a touch on one scanner appeared
+        on both, and a match resolved against the wrong scanner's users read "Unknown".
+        An event that names no scanner is taken as ours.
+        """
+        origin = event.data.get("entry_id")
+        return origin is None or origin == self._entry.entry_id
+
     @callback
     def _on_finger_touch(self, event) -> None:
         """Record finger touch — shown in activity log before the match result arrives."""
+        if not self._is_mine(event):
+            return
         self._attr_native_value = "Notify fingerprint touch"
         self.async_write_ha_state()
 
     @callback
     def _on_matched(self, event) -> None:
         """Schedule async person-name resolution and state update."""
+        if not self._is_mine(event):
+            return
         self.hass.async_create_task(
             self._resolve_and_set_granted(event.data.get("apid", ""))
         )
@@ -202,22 +232,13 @@ class EkeyLastAccessSensor(SensorEntity):
 
         if apid:
             try:
-                # The backend's user document is authoritative; person_map renders
-                # it into the legacy shape this loop already understands, and falls
-                # back to the preserved legacy map when the backend is unreachable.
-                data = await person_map.async_person_map(self.hass, self._entry.entry_id)
-                for pid, pdata in data.items():
-                    for fid, stored_apid in pdata.get("fingerprints", {}).items():
-                        if stored_apid == apid:
-                            person_state = self.hass.states.get(pid)
-                            if person_state:
-                                person_name = person_state.attributes.get(
-                                    "friendly_name", pid
-                                )
-                            finger = int(fid)
-                            break
-                    if finger is not None:
-                        break
+                # The backend's user document is authoritative; the name is the linked
+                # HA person's, else the user's own. person_map falls back to the
+                # preserved legacy map when the backend is unreachable.
+                name, finger = await person_map.async_resolve_apid(
+                    self.hass, self._entry.entry_id, apid
+                )
+                person_name = name or person_name
             except Exception as err:
                 _LOGGER.warning("Could not resolve person for APID %s: %s", apid[:8], err)
 
@@ -232,6 +253,8 @@ class EkeyLastAccessSensor(SensorEntity):
     @callback
     def _on_not_matched(self, event) -> None:
         """Update sensor state immediately on denial (no async lookup needed)."""
+        if not self._is_mine(event):
+            return
         reason = event.data.get("apfar_desc", "unknown reason")
         value = f"Denied: {reason}"
         _LOGGER.info("ekey last access → %s", value)

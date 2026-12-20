@@ -1328,5 +1328,72 @@ console.log("scanner page:");
   }
 }
 
+console.log("people of a replaced scanner:");
+{
+  const NEW = "4500920151260002", OLD = "4500920151250001";
+  const people = (extra) => panel({
+    _data: {
+      users: [
+        { id: "u1", username: "Now", fingers: [
+          { finger: 1, apid: "a".repeat(32), scanner: NEW },
+          { finger: 2, apid: "b".repeat(32), scanner: OLD }] },
+        { id: "u2", username: "Before", fingers: [
+          { finger: 1, apid: "c".repeat(32), scanner: OLD }] },
+      ],
+      unassigned: [],
+      missing: ["a".repeat(32)],
+      scanner_list_known: true,
+      scanner_serial: NEW,
+    },
+    ...extra,
+  });
+  const html = people()._renderUsers();
+  check("the other scanner's finger carries its scanner badge", html.includes("scanner …250001"));
+  check("only the active fingers are counted", html.includes("1 finger</span>") && !html.includes("2 fingers"));
+  // One for finger a on its own line, one for the count on the name line: b and c add none.
+  check("the other scanner's fingers are not reported missing",
+    (html.match(/missing on scanner/g) || []).length === 2);
+  check("the user has a note about the other scanner", html.includes("on another scanner"));
+  check("a user with nothing here is dimmed", html.includes('style="opacity:.6"'));
+  check("only one item is dimmed", (html.match(/opacity:\.6/g) || []).length === 1);
+
+  const editor = people()._renderUserEditor(people()._data.users[0]);
+  check("the editor offers Delete for this scanner's finger only",
+    editor.includes(`data-delfp="${"a".repeat(32)}"`) && !editor.includes(`data-delfp="${"b".repeat(32)}"`));
+
+  check("another scanner's slot is not taken here",
+    JSON.stringify(people()._takenFingers(people()._data.users, "u1")) === "[1]");
+  check("slots are counted for everybody when no serial is known", (() => {
+    const p = people();
+    p._data.scanner_serial = null;
+    return JSON.stringify(p._takenFingers(p._data.users, "u1")) === "[1,2]";
+  })());
+  check("a single-scanner list shows no scanner marks", (() => {
+    const p = people();
+    p._data.users = [{ id: "u", username: "Solo", fingers: [{ finger: 1, apid: "d".repeat(32), scanner: NEW }] }];
+    const out = p._renderUsers();
+    return !out.includes("on another scanner") && !out.includes("opacity:.6");
+  })());
+}
+
+console.log("unassigned fingerprints preselect nothing:");
+{
+  const p = panel({
+    _data: {
+      users: [{ id: "u1", username: "Agris", fingers: [] }, { id: "u2", username: "Other", fingers: [] }],
+      unassigned: ["aaaaaaaa-0000", "bbbbbbbb-0000"],
+      missing: [], scanner_list_known: true,
+    },
+  });
+  const out = p._renderUnassigned();
+  check("each row starts on a 'Choose user…' placeholder", (out.match(/Choose user…/g) || []).length === 2);
+  check("each row starts on a 'Choose finger…' placeholder", (out.match(/Choose finger…/g) || []).length === 2);
+  check("no real user or finger is selected by default", !/<option value="[^"]+" selected/.test(out));
+  check("Assign is inert until both are chosen",
+    (out.match(/data-assign="[^"]*" disabled>Assign/g) || []).length === 2);
+  check("the card offers one 'Delete all' that names how many",
+    (out.match(/data-delall-unassigned/g) || []).length === 1 && out.includes("Delete all (2)…"));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

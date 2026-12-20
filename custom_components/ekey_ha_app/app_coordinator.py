@@ -32,6 +32,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import EkeyApiError, EkeyAppClient, EkeyAuthError, EkeyNotFoundError
 from .capabilities import SOURCE_ABSENT, SOURCE_UNAVAILABLE, Capabilities, async_detect
 from .const import DOMAIN
+from .person_map import finger_is_active
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -127,11 +128,22 @@ class EkeyAppCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Could not read the sensor's fingerprint list: %s", err)
             scanner_aps = None
 
+        serial = caps.scanner_serial if caps else None
         assigned = {
             finger.get("apid")
             for user in users
             for finger in (user.get("fingers") or [])
             if isinstance(finger, dict) and isinstance(finger.get("apid"), str)
+        }
+        # "Missing on scanner" is only a fault for fingers this scanner is meant to hold.
+        # Those of a replaced scanner are history and would otherwise all read as missing.
+        wanted = {
+            finger.get("apid")
+            for user in users
+            for finger in (user.get("fingers") or [])
+            if isinstance(finger, dict)
+            and isinstance(finger.get("apid"), str)
+            and finger_is_active(finger, serial)
         }
 
         if scanner_aps is None:
@@ -140,7 +152,7 @@ class EkeyAppCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             on_sensor = set(scanner_aps)
             unassigned = sorted(on_sensor - assigned)
-            missing = sorted(assigned - on_sensor)
+            missing = sorted(wanted - on_sensor)
 
         return {
             "users": users,
@@ -150,6 +162,7 @@ class EkeyAppCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "missing": missing,
             "capabilities": (caps.as_dict() if caps else None),
             "app_api": bool(caps and caps.has_app_api),
+            "scanner_serial": serial,
             # When these two lists were actually read off the scanner. The poll is
             # five minutes apart, so a consumer that compares scanners against each
             # other — the storage matrix, and the push that decides what to write

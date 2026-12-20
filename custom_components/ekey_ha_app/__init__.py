@@ -217,6 +217,24 @@ def _fmt_apid(apid: str | None) -> str:
     return (apid[:8] + "...") if apid else "None"
 
 
+def _scanner_labels(hass: HomeAssistant, entry_id: str | None) -> dict[str, str]:
+    """``scanner_name`` / ``scanner_serial`` for an access event.
+
+    An APID only means something on the scanner that issued it, so once a second
+    scanner is configured (or one was replaced) an event has to say which one it came
+    from. The name is the config entry's title — what the user called the scanner.
+    Keys are left out when unknown, so a consumer never sees an empty label.
+    """
+    labels: dict[str, str] = {}
+    config_entry = hass.config_entries.async_get_entry(entry_id) if entry_id else None
+    if config_entry is not None and config_entry.title:
+        labels["scanner_name"] = config_entry.title
+    serial = person_map._cached_serial(hass, entry_id)
+    if serial:
+        labels["scanner_serial"] = serial
+    return labels
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrate old config entries to the current format.
 
@@ -854,25 +872,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             finger = None
 
             try:
-                # The backend's user document is authoritative; person_map falls
-                # back to the preserved legacy map when the backend is unreachable,
-                # so an outage does not turn every recognition into "Unknown".
-                data = await person_map.async_person_map(hass, event_entry_id)
-
-                person_id = None
-                for pid, person_data in data.items():
-                    for fid, stored_apid in person_data.get("fingerprints", {}).items():
-                        if stored_apid == apid:
-                            person_id = pid
-                            finger = int(fid)
-                            break
-                    if person_id:
-                        break
-
-                if person_id:
-                    person_state = hass.states.get(person_id)
-                    if person_state:
-                        person_name = person_state.attributes.get("friendly_name", person_id)
+                # The backend's user document is authoritative; the name is the linked
+                # HA person's, else the user's own (a missing or stale link must not
+                # make a known user "Unknown"). person_map falls back to the preserved
+                # legacy map when the backend is unreachable, so an outage does not turn
+                # every recognition into "Unknown" either.
+                name, finger = await person_map.async_resolve_apid(
+                    hass, event_entry_id, apid
+                )
+                person_name = name or person_name
             except Exception as lookup_err:
                 _LOGGER.warning(
                     "Could not resolve person for APID %s: %s", _fmt_apid(apid), lookup_err
@@ -899,6 +907,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "finger": finger,
                 "entity_id": scanner_entity_id,
                 "entry_id": event_entry_id,
+                **_scanner_labels(hass, event_entry_id or entry.entry_id),
             })
 
         hass.bus.async_listen(EVENT_FINGERPRINT_MATCHED, handle_fingerprint_matched_activity)
@@ -922,6 +931,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "apfar_desc": apfar_desc,
                 "entity_id": scanner_entity_id,
                 "entry_id": event_entry_id,
+                **_scanner_labels(hass, event_entry_id or entry.entry_id),
             })
 
         hass.bus.async_listen(EVENT_FINGERPRINT_NOT_MATCHED, handle_fingerprint_not_matched_activity)
